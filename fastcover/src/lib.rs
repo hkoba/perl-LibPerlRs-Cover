@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use libperl_rs::{
-    opcode, perl_hook, xs_boot, xs_sub, Cop, Cv, Op, OpFreeHook, Perl, Phase, PpHook,
-    sv_refcnt_inc, StashWalker, CV, IV, OP, PMOP,
+    opcode, perl_hook, xs_boot, xs_sub, Cop, Cv, CvOrigin, CvWalker, Op, OpFreeHook, Perl, Phase,
+    PpHook, StashWalker, IV, OP,
 };
 use out::{map, V};
 
@@ -149,12 +149,14 @@ struct State {
     script: String,
     os: String,
     perl_version: String,
-    inits: Vec<*mut CV>,
-    ends: Vec<*mut CV>,
+    /// The INIT and END blocks, each with a reference of ours: perl
+    /// takes them off its lists as it runs them.
+    inits: Vec<Cv>,
+    ends: Vec<Cv>,
     /// Subs of reported files as they were when the main program
     /// started, each with a reference of ours: a sub the program
     /// later redefines or deletes is still reported.
-    kept: Vec<*mut CV>,
+    kept: Vec<Cv>,
     done: bool,
 }
 
@@ -313,8 +315,7 @@ fn _start(
             done: false,
         });
         // BEGIN and CHECK blocks are freed after they ran unless
-        // perl is told to keep them. This also keeps INIT and END
-        // blocks alive after they ran.
+        // perl is told to keep them.
         my_perl.save_begin_blocks(true);
         NEXTSTATE.install(my_perl, opcode::OP_NEXTSTATE, rs_nextstate);
         PADRANGE.install(my_perl, opcode::OP_PADRANGE, rs_padrange);
@@ -332,8 +333,8 @@ fn _start(
 fn _snapshot(my_perl: &Perl) {
     let Some(st) = (unsafe { ST.as_mut() }) else { return };
     let t0 = now();
-    st.inits = my_perl.special_blocks(Phase::Init).iter().map(|cv| cv.as_ptr()).collect();
-    st.ends = my_perl.special_blocks(Phase::End).iter().map(|cv| cv.as_ptr()).collect();
+    st.inits = my_perl.special_blocks(Phase::Init).iter().map(Cv::refcnt_inc).collect();
+    st.ends = my_perl.special_blocks(Phase::End).iter().map(Cv::refcnt_inc).collect();
 
     let mut kept = Vec::new();
     let mut report = Report::new(my_perl, st);
@@ -342,8 +343,7 @@ fn _snapshot(my_perl: &Perl) {
             && let Some(cop) = cv.first_cop(my_perl)
             && report.locate(cop).is_some()
         {
-            unsafe { sv_refcnt_inc(cv.as_ptr() as *mut _) };
-            kept.push(cv.as_ptr());
+            kept.push(cv.refcnt_inc());
         }
     });
     st.kept = kept;
@@ -563,23 +563,17 @@ impl<'a> Report<'a> {
     /// The statements of one op tree, in tree order, as Devel::Cover
     /// 1.52 picks them.
     fn statements(&mut self, root: Op) -> Vec<(usize, u32, u64)> {
-        let nextstate = opcode::OP_NEXTSTATE as u32;
-        let dbstate = opcode::OP_DBSTATE as u32;
-        let null = opcode::OP_NULL as u32;
         let mut found = Vec::new();
-        let mut stack = vec![root];
-        let mut kids = Vec::new();
         // nextstates in front of elsif conditions
         let mut not_statements: Vec<*mut OP> = Vec::new();
-        while let Some(op) = stack.pop() {
-            let mut t = op.op_type_raw();
-            let removed = t == null;
-            if removed {
-                // A statement the optimiser removed is still listed
-                // (B classes an ex-nextstate as a COP). It never runs.
-                t = unsafe { (*op.as_ptr()).op_targ } as u32;
-            }
-            if t == nextstate || t == dbstate {
+        // Op::walk also goes into the replacement code of s///e.
+        for op in root.walk() {
+            // A statement the optimiser removed is still listed (B
+            // classes an ex-nextstate as a COP). It never runs.
+            let was = op.nulled_opcode();
+            let removed = op.opcode() == Some(opcode::OP_NULL);
+            let t = if removed { was } else { op.opcode() };
+            if matches!(t, Some(opcode::OP_NEXTSTATE | opcode::OP_DBSTATE)) {
                 // A statement nothing follows — the closing brace of
                 // a block, say — is not one.
                 if op.next().and_then(|n| n.next()).is_some()
@@ -592,26 +586,10 @@ impl<'a> Report<'a> {
                         found.push((file, line, count));
                     }
                 }
-                if !removed {
-                    continue;
-                }
             }
             if removed && let Some(cop) = elsif_cop(op) {
                 not_statements.push(cop.as_ptr());
             }
-            kids.clear();
-            kids.extend(op.kids());
-            // The replacement of s///e is code that hangs off the
-            // subst op, not one of its kids.
-            if t == opcode::OP_SUBST as u32 {
-                let repl = unsafe { (*(op.as_ptr() as *const PMOP)).op_pmreplrootu.op_pmreplroot };
-                if let Some(repl) = Op::from_raw(repl)
-                    && !kids.iter().any(|k| k.as_ptr() == repl.as_ptr())
-                {
-                    kids.push(repl);
-                }
-            }
-            stack.extend(kids.drain(..).rev());
         }
         found
     }
@@ -679,34 +657,53 @@ impl<'a> Report<'a> {
 
     /// One CV and, through its pad, the anonymous subs written in it.
     ///
-    /// `listed` says whether this CV gets an entry under the
-    /// subroutine criterion. Devel::Cover 1.52 lists named subs, the
-    /// phase blocks, and the anonymous subs directly inside a named
-    /// sub or the main program; the statements of deeper ones are
-    /// reported, the subs themselves are not.
-    fn cv(&mut self, cv: Cv, root: Option<Op>, listed: bool, inner_listed: bool, is_main: bool) {
-        if let Some(root) = root
-            && self.seen_root.insert(root.as_ptr() as usize)
-        {
-            if is_main {
-                let stmts = self.statements(root);
-                self.add_units(None, stmts);
-            } else {
-                self.sub(cv, root, listed);
-            }
-        }
-        for inner in cv.inner_cvs() {
-            if inner.is_xsub() {
+    /// Devel::Cover 1.52 lists under the subroutine criterion the
+    /// named subs, the phase blocks, and the anonymous subs directly
+    /// inside a named sub or the main program; the statements of
+    /// deeper ones are reported, the subs themselves are not.
+    fn cv(&mut self, cv: Cv, origin: CvOrigin) {
+        // A walker of its own for each starting point: code is told
+        // apart by op tree here (closures made from one `sub {...}`
+        // are separate CVs sharing a tree), not by CV as the walker
+        // does, and a nested sub skipped below has to be found again
+        // from the named sub it belongs to.
+        let mut nodes = Vec::new();
+        CvWalker::new(self.perl).visit_tree(cv, origin, &mut |node| nodes.push(*node));
+        // Nodes come parents first: while this is set, the nodes
+        // deeper than it are inside a sub that was skipped.
+        let mut skip_below: Option<usize> = None;
+        for node in nodes {
+            if skip_below.is_some_and(|d| node.depth > d) {
                 continue;
             }
-            let Some(root) = inner.root_op() else { continue };
-            if self.named_roots.contains(&(root.as_ptr() as usize)) {
+            skip_below = None;
+            if node.depth == 0 {
+                let root = match origin {
+                    CvOrigin::Main => self.perl.main_root(),
+                    _ => node.cv.root_op(),
+                };
+                if let Some(root) = root
+                    && self.seen_root.insert(root.as_ptr() as usize)
+                {
+                    if origin == CvOrigin::Main {
+                        let stmts = self.statements(root);
+                        self.add_units(None, stmts);
+                    } else {
+                        self.sub(node.cv, root, true);
+                    }
+                }
                 continue;
             }
-            if self.seen_root.contains(&(root.as_ptr() as usize)) {
-                continue; // also stops the walk on reference cycles
+            let Some(root) = node.cv.root_op() else { continue };
+            let addr = root.as_ptr() as usize;
+            // A named sub's code is reported with that sub; code
+            // seen before is not reported twice.
+            if self.named_roots.contains(&addr) || !self.seen_root.insert(addr) {
+                skip_below = Some(node.depth);
+                continue;
             }
-            self.cv(inner, Some(root), inner_listed, false, false);
+            let listed = node.depth == 1 && matches!(origin, CvOrigin::Main | CvOrigin::Named);
+            self.sub(node.cv, root, listed);
         }
     }
 
@@ -742,9 +739,8 @@ impl<'a> Report<'a> {
             }
         });
         let in_stash: HashSet<usize> = named.iter().map(|(cv, _)| cv.as_ptr() as usize).collect();
-        for &p in &self.st.kept {
-            if !in_stash.contains(&(p as usize))
-                && let Some(cv) = Cv::from_raw(p)
+        for &cv in &self.st.kept {
+            if !in_stash.contains(&(cv.as_ptr() as usize))
                 && let Some(root) = cv.root_op()
             {
                 named.push((cv, root));
@@ -767,22 +763,20 @@ impl<'a> Report<'a> {
         self.named_roots = keyed.iter().map(|k| k.4.as_ptr() as usize).collect();
 
         if let Some(main) = perl.main_cv() {
-            self.cv(main, perl.main_root(), false, true, true);
+            self.cv(main, CvOrigin::Main);
         }
-        let mut phase: Vec<Cv> = Vec::new();
-        phase.extend(perl.special_blocks(Phase::Begin));
-        phase.extend(perl.special_blocks(Phase::Check));
-        for &p in self.st.inits.iter().chain(self.st.ends.iter()) {
-            phase.extend(Cv::from_raw(p));
+        let mut phase: Vec<(Cv, Phase)> = Vec::new();
+        phase.extend(perl.special_blocks(Phase::Begin).into_iter().map(|cv| (cv, Phase::Begin)));
+        phase.extend(perl.special_blocks(Phase::Check).into_iter().map(|cv| (cv, Phase::Check)));
+        phase.extend(self.st.inits.iter().map(|&cv| (cv, Phase::Init)));
+        phase.extend(self.st.ends.iter().map(|&cv| (cv, Phase::End)));
+        // END blocks declared after the INIT phase
+        phase.extend(perl.special_blocks(Phase::End).into_iter().map(|cv| (cv, Phase::End)));
+        for (cv, phase) in phase {
+            self.cv(cv, CvOrigin::Phase(phase));
         }
-        phase.extend(perl.special_blocks(Phase::End));
-        for cv in phase {
-            if !cv.is_xsub() {
-                self.cv(cv, cv.root_op(), true, false, false);
-            }
-        }
-        for (_, _, _, cv, root) in keyed {
-            self.cv(cv, Some(root), true, true, false);
+        for (_, _, _, cv, _) in keyed {
+            self.cv(cv, CvOrigin::Named);
         }
 
         self.write()

@@ -1,6 +1,6 @@
 # LibPerlRs::Cover — Devel::Cover と出力互換のカバレッジ収集を Rust で書く実験
 
-libperl-rs 0.4.7 で書いた XS モジュール。statement と subroutine のカバレッジを収集し、
+libperl-rs 0.4.8 で書いた XS モジュール。statement と subroutine のカバレッジを収集し、
 Devel::Cover 1.52 の cover_db 形式で書き出す。レポートは Devel::Cover の `cover` コマンドを
 そのまま使う。
 
@@ -61,10 +61,12 @@ params.t での上乗せ 13ms のうち、INIT 時の処理が約 1.8ms、END �
   (同じアドレスに別の文がコンパイルされても混ざらない)。
   `pp_padrange` (複数の `my` 文を 1 op にまとめる最適化で飛ばされる文を数える) と
   `pp_exec` (exec の前に書き出す) もフックする。
-- **INIT 時**: INIT / END ブロックと、対象ファイルの名前付き sub を覚えておく
-  (実行中に再定義・削除されても報告できるように参照を持つ)。
+- **INIT 時**: INIT / END ブロックと、対象ファイルの名前付き sub を `Cv::refcnt_inc` で
+  参照を持って覚えておく (perl は INIT / END を実行後にリストから外して解放する。名前付き sub は
+  実行中に再定義・削除されても報告できるように)。
 - **END 時**: main、BEGIN / CHECK / INIT / END、全ての名前付き sub とその pad の中の無名 sub を
-  たどり、op 木から文を拾って表を引く。Devel::Cover が B と B::Deparse で行う部分。
+  `CvWalker::visit_tree` でたどり、`Op::walk` で op 木から文を拾って表を引く。
+  Devel::Cover が B と B::Deparse で行う部分。
 - **書き出し**: `runs/<id>/cover.14` と `structure/<digest>` を、Devel::Cover::DB::IO と同じ規則で
   選んだ形式 (Sereal があれば Sereal、無ければ JSON) で書く。エンコーダと MD5 は自前。
 - **structure の共有**: カウントは配列の位置で対応づけられるので、同じファイルを報告する
@@ -105,11 +107,26 @@ Devel::Cover 自身の動作が数に入るもの:
 
 ## libperl-rs について気づいた点
 
-- `Op` に `op_targ` を読む手段が無く、ex-nextstate (null 化された文) の判定に生ポインタを使った。
-- `s///e` の置換コードは `PMOP` の `op_pmreplroot` にぶら下がっており、`Op::kids()` ではたどれない。
-  ここも `PMOP` へのキャストで読んだ。
-- `CvWalker` は使わなかった。親が名前付き sub かどうかと、ハッシュ順に依存しない順序が要るため、
-  `StashWalker::walk_cvs` と `Cv::inner_cvs` で自前にたどった。
+0.4.7 で書いたときに生ポインタや自前の走査で補った箇所は、0.4.8 (hkoba/libperl-rs#37) の API に
+置き換えた。置き換えの前後で、コーパス 124 本の DB ダンプは全て一致している。
+
+- ex-nextstate (null 化された文) の判定: `(*op).op_targ` の直読み → `Op::nulled_opcode()`。
+- `s///e` の置換コード: `PMOP` へのキャスト → `Op::walk()` (置換コードの木にも入る)。
+  op 木の走査用のスタックも不要になった。
+- INIT / END ブロックと再定義前の sub の保持: `*mut CV` と `sv_refcnt_inc` → `Cv::refcnt_inc()`。
+- pad の中の無名 sub の走査: `Cv::inner_cvs` の自前の再帰 → `CvWalker::visit_tree`。
+  `CvNode::depth` で「名前付き sub か main の直下かどうか」が分かる。
+
+残っている自前の部分:
+
+- `CvWalker::walk_tree` は使っていない。名前付き sub をファイル・行・名前順に並べたいことに加え、
+  同じコードかどうかを CV ではなく op 木 (`CvROOT`) で見分ける必要があるため。walker は CV の
+  アドレスで重複を除くので、`*foo = sub {...}` のクロージャのように「pad にある原型と stash に
+  ある複製が同じ木を共有する」場合、原型の下の無名 sub を複製 (名前付き sub) の側から
+  たどり直せない。そこで起点ごとに新しい `CvWalker` を作って `visit_tree` を呼び、
+  木の重複は自前の集合で除いている。
+- 文の op を COP として読む箇所は `Cop::from_raw_unchecked` のまま。`Op::as_cop` でも読めるが
+  (ex-nextstate も COP と見なす)、op の種類は判定済みで、全 op に対して `op_class` を呼ぶのを避けた。
 - `-Iblib/lib -Iblib/arch` では XSLoader が .so を見つけられず DynaLoader に落ち、
   起動が約 6ms 遅くなる。計測は install 後の配置で行うこと。
 
