@@ -1,0 +1,21 @@
+[package]
+name = "libperl-rs-cover"
+version = "0.0.1"
+edition = "2024"
+description = "Experiment: Devel::Cover-compatible coverage collection written in Rust on libperl-rs"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libperl-rs = "0.4.7"
+libperl-sys = "0.4.7"
+
+[build-dependencies]
+libperl-config = "0.3.3"
+
+[profile.release]
+debug = true
+
+[workspace]
