@@ -1,0 +1,19 @@
+[package]
+name = "CoverProto"
+version = "0.0.1"
+edition = "2024"
+description = "Feasibility prototype: Devel::Cover's stash/optree scan done in Rust via libperl-rs"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libperl-rs = { path = "../../libperl-rs" }
+libperl-sys = { path = "../../libperl-rs/libperl-sys" }
+
+[build-dependencies]
+libperl-config = { path = "../../libperl-rs/libperl-config" }
+
+[profile.release]
+debug = true
