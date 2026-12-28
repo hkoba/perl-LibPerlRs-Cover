@@ -1,6 +1,6 @@
 # LibPerlRs::Cover — Devel::Cover と出力互換のカバレッジ収集を Rust で書く実験
 
-libperl-rs 0.4.9 + 未リリースの `walk_tree_from` (hkoba/libperl-rs#44) で書いた XS モジュール。
+libperl-rs 0.4.10 で書いた XS モジュール。
 statement / subroutine / branch / condition (指定すれば pod と time も) のカバレッジを収集し、
 Devel::Cover 1.52 の cover_db 形式で書き出す。レポートは Devel::Cover の `cover` コマンドを
 そのまま使う。
@@ -223,14 +223,12 @@ branch / condition で、libperl-rs に包みが無く `libperl_sys` を直接�
 残っている自前の部分:
 
 - 起点 (main、特殊ブロック、名前付き sub) からの走査は `CvWalker::walk_tree_from`
-  (hkoba/libperl-rs#44) に任せている。起点は自分で組み立てる: 実行済みで perl が手放した
+  (0.4.10、hkoba/libperl-rs#44) に任せている。起点は自分で組み立てる: 実行済みで perl が手放した
   INIT / END ブロックと再定義される前の sub (どちらも自前で保持している) を足し、名前付き sub は
   ファイル・行・名前順に並べる。`*foo = sub {...}` のクロージャ (pad にある原型と stash にある
   複製が同じ op 木を共有する) を名前付き sub の側に 1 度だけ出す処理は walker が行う。
   自前で残っているのは、同じ op 木 (`CvROOT`) を 2 度報告しないための集合だけ (同じ `sub {...}`
   から作られた複数のクロージャは別の CV で、walker は CV で見分けるため)。
-  **この API は未リリース** で、`Cargo.toml` の `[patch.crates-io]` でブランチ
-  `gh-44-walk-tree-from` を参照している。リリース後は `[patch]` を外して版を上げること。
 - `-Iblib/lib -Iblib/arch` では XSLoader が .so を見つけられず DynaLoader に落ち、
   起動が約 6ms 遅くなる。計測は install 後の配置で行うこと。
 
