@@ -50,7 +50,7 @@ Pod::Coverage も) を呼ぶため (下の「仕組み」)。2 回目以降は p
 |---|---|---|---|---|
 | `t/Plack-Request/params.t` | 76ms | 88ms | 88ms | 296ms |
 | 同、空の db から (B::Deparse を呼ぶ) | | | 177ms | |
-| `bench/hot.pl` (文 355 万回、`\|\|` 200 万回、`?:` 225 万回) | 229ms | 259ms | 371ms | 2505ms |
+| `bench/hot.pl` (文 355 万回、`\|\|` 200 万回、`?:` 225 万回) | 229ms | 259ms | 399ms | 2505ms |
 
 `bench/hot.pl` に `-coverage all` (time も取る) を付けると 500ms。
 
@@ -203,22 +203,30 @@ Devel::Cover 自身の動作が数に入るもの:
   (hkoba/libperl-rs#41) で `as_cop` が op の種類だけで判定するようになり、全 op に対して呼んでも
   `op_class` のコストがかからない。ex-nextstate も COP として返るので、文の判定もこれ 1 つで済む。
 
-branch / condition で、libperl-rs に包みが無く `libperl_sys` を直接使った箇所:
+branch / condition で `libperl_sys` を直接使っていた箇所は、0.4.10 (hkoba/libperl-rs#46) の API に
+置き換えた。置き換えの前後で、コーパス 124 本の DB ダンプ (pod 込みの 5 基準) は全て一致している。
 
-- **op の `op_ppaddr` の読み書き** (`(*op).op_ppaddr`)。右辺の値を読むために、op 1 つだけの
-  pp を一時的に差し替える。`PpHook` は op の種類ごとの差し替えで、op 単位のものは無い。
-  `PL_ppaddr[type]` の現在値を読むのにも表を直接見た。
-- **`LOGOP` の `op_other`**。`Op::other(&perl)` は `op_class` を呼ぶので、フックの中では
-  `(*(op as *const LOGOP)).op_other` を直接読んだ。
-- **スタックの先頭** (`(*my_perl).Istack_sp`) と、その値の差し替え。
-- **SV の真偽と種類**: `SvTRUE` / `SvOK` / `SvROK` / `SvAMAGIC` / `SvGMAGICAL` / `boolSV`。
-  macrogen が生成した関数を直接呼んだ (スレッド版では `SvTRUE(my_perl, sv)`、`SvOK(sv)` のように
-  引数の形が関数ごとに違う)。
-- **コンテキスト**: `Perl_gimme_V` と `G_VOID`。
-- **Perl のコードを呼ぶ**: exec のフックの中から Perl 側の書き出し処理を呼ぶのに
-  `Perl_eval_pv` を使った。Rust から Perl の sub を呼ぶ API (`call_sv` 相当) が無い。
-  同じ理由で、「未登録の sub の一覧を返す → Perl 側で Deparse → 結果を渡して呼び直す」という
-  往復の形にしている。
+- op 1 つだけの pp の差し替え: `(*op).op_ppaddr` → `Op::set_ppaddr` (前の値を返す) と
+  `PpHook::current` (`PL_ppaddr[type]` の現在値)。
+- `LOGOP` の `op_other`: キャストして直読み → `Op::other(&perl)` (`op_class` を呼ばなくなった)。
+- スタックの先頭: `(*my_perl).Istack_sp` → `Perl::stack_top` / `stack_peek` / `set_stack_top`。
+- SV の真偽と種類: `SvTRUE` / `SvOK` / `SvROK` / `SvAMAGIC` / `SvGMAGICAL` / `boolSV` →
+  `Sv::is_true` / `is_ok` / `is_rok` / `has_amagic` / `is_gmagical`、`Perl::bool_sv`。
+- コンテキスト: `Perl_gimme_V` と `OPf_WANT` → `Perl::gimme()` / `Op::want()` と `Want`。
+- exec のフックから Perl 側の書き出し処理を呼ぶ: `Perl_eval_pv` → `Perl::call_pv`。
+
+置き換えて気づいた点:
+
+- **スタックの先頭より下の値を差し替える API が無い。** xor は両方の被演算子がスタックにあり、
+  左辺 (先頭の 1 つ下) が `bool` の overload を持つときは、その値も真偽値に差し替える必要がある。
+  `stack_peek(1)` で読めるが、書く方は `set_stack_top` だけなので、ここだけ
+  `libperl_sys::PL_stack_sp!` で直接書いている (`src/lib.rs` に残る唯一の `libperl_sys` 呼び出し)。
+- **`bench/hot.pl` で 3〜6% 遅くなった** (同じ計測で 386〜387ms → 399〜411ms)。`||` と `?:` を
+  計 425 万回実行するベンチマークで、1 回あたり 3〜6ns。`Op::other` が op の種類の表を引く分と
+  `stack_peek` の範囲検査の分と見ているが、内訳は測っていない。種類が分かっているフックの中から
+  使える、検査の無い読み出し (`unsafe fn other_unchecked` など) があれば戻せるはず。
+- 「未登録の sub の一覧を返す → Perl 側で Deparse → 結果を渡して呼び直す」という往復は、
+  `call_pv` で Rust から直接呼ぶ形に直せるが、まだそのままにしている。
 
 残っている自前の部分:
 

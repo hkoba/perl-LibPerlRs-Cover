@@ -27,7 +27,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use libperl_rs::{
     opcode, perl_hook, xs_boot, xs_sub, Cop, Cv, CvOrigin, CvWalker, Op, OpFreeHook, Perl, Phase,
-    PpAddr, PpHook, StashWalker, IV, OP,
+    PpAddr, PpHook, StashWalker, Sv, Want, IV, OP,
 };
 use out::{map, V};
 
@@ -270,8 +270,8 @@ type AddrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<AddrHasher>>;
 
 /// See [`State::pending`].
 struct Pending {
-    /// What `op_ppaddr` was.
-    orig: Option<PpAddr>,
+    /// What the op ran before.
+    orig: PpAddr,
     /// The logops waiting for this op.
     conds: Conds,
     /// Read definedness instead of truth.
@@ -373,7 +373,7 @@ fn rs_exec(perl: &Perl) -> *mut OP {
     unsafe {
         if ST.as_ref().is_some_and(|st| !st.done) {
             // Through Perl: describing new subs takes B::Deparse.
-            libperl_sys::Perl_eval_pv(perl.as_ptr(), c"LibPerlRs::Cover::_finish()".as_ptr(), 0);
+            let _ = perl.call_pv("LibPerlRs::Cover::_finish", &[], Want::Void);
             // Should the exec fail, the END block reports the rest.
             if let Some(st) = ST.as_mut() {
                 st.done = false;
@@ -444,8 +444,13 @@ unsafe fn op_type(op: *const OP) -> u32 {
 }
 
 #[inline]
-unsafe fn op_other(op: *const OP) -> *mut OP {
-    unsafe { (*(op as *const libperl_sys::LOGOP)).op_other }
+unsafe fn op_other(perl: &Perl, op: *const OP) -> *mut OP {
+    unsafe { ptr(Op::from_raw_unchecked(op).other(perl)) }
+}
+
+#[inline]
+unsafe fn op_next(op: *const OP) -> *mut OP {
+    unsafe { ptr(Op::from_raw_unchecked(op).next()) }
 }
 
 #[inline]
@@ -456,41 +461,41 @@ unsafe fn ptr(op: Option<Op>) -> *mut OP {
 /// The value on top of the stack, as a boolean (`defined`: as
 /// defined-or sees it). An object with overloading counts as true:
 /// the program may never ask it, so neither do we.
-unsafe fn top_truth(perl: &Perl, defined: bool) -> bool {
-    unsafe {
-        let my = perl.as_ptr();
-        let sv = *(*my).Istack_sp;
-        if sv.is_null() {
-            return false;
-        }
-        if defined {
-            return libperl_sys::SvOK(sv) != 0;
-        }
-        if libperl_sys::SvROK(sv) != 0 && libperl_sys::SvAMAGIC(sv) {
-            return true;
-        }
-        libperl_sys::SvTRUE(my, sv)
+fn top_truth(perl: &Perl, defined: bool) -> bool {
+    let Some(sv) = perl.stack_top() else { return false };
+    if defined {
+        return sv.is_ok();
     }
+    if sv.is_rok() && sv.has_amagic() {
+        return true;
+    }
+    sv.is_true(perl)
 }
 
 /// The truth of a value the op about to run will test, taken the one
 /// time the program takes it: when asking runs code — an overloaded
 /// `bool`, a tied variable — the plain boolean is left in its place
-/// for the op to find.
-unsafe fn truth_once(perl: &Perl, slot: *mut *mut libperl_sys::SV) -> bool {
-    unsafe {
-        let my = perl.as_ptr();
-        let sv = *slot;
-        if sv.is_null() {
-            return false;
+/// for the op to find. `depth`: 0 for the top of the stack, 1 for the
+/// value below it (the first operand of an xor).
+unsafe fn truth_once(perl: &Perl, depth: usize) -> bool {
+    let Some(sv) = perl.stack_peek(depth) else { return false };
+    let asks = (sv.is_rok() && sv.has_amagic()) || sv.is_gmagical();
+    let truth = sv.is_true(perl);
+    if asks {
+        let plain: Sv = perl.bool_sv(truth);
+        unsafe {
+            if depth == 0 {
+                perl.set_stack_top(plain);
+            } else {
+                // libperl-rs has a setter for the top only. The value
+                // put here is immortal and the one replaced stays
+                // owned by whoever pushed it (no reference-counted
+                // stack on the perls this is built for).
+                *libperl_sys::PL_stack_sp!(perl.as_ptr()).sub(depth) = plain.as_ptr();
+            }
         }
-        let asks = (libperl_sys::SvROK(sv) != 0 && libperl_sys::SvAMAGIC(sv)) || libperl_sys::SvGMAGICAL(sv) != 0;
-        let truth = libperl_sys::SvTRUE(my, sv);
-        if asks {
-            *slot = libperl_sys::boolSV(my, truth);
-        }
-        truth
     }
+    truth
 }
 
 /// The conditions [`rs_get_condition`] left for `op` to settle, if
@@ -504,14 +509,15 @@ unsafe fn take_chained(op: *mut OP) -> Option<Conds> {
 }
 
 /// The pp function perl would give an op of this type now.
-unsafe fn default_ppaddr(t: u32) -> Option<PpAddr> {
-    unsafe { *(&raw const libperl_sys::PL_ppaddr).cast::<Option<PpAddr>>().add(t as usize) }
+unsafe fn default_ppaddr(op: *const OP) -> PpAddr {
+    let code = unsafe { Op::from_raw_unchecked(op) }.opcode().unwrap_or(opcode::OP_NULL);
+    PpHook::current(code)
 }
 
 /// For `if ($a || $b)` and `unless ($a && $b)` the peephole optimiser
 /// lets the inner logop jump past the outer one. Finds the op that
 /// was jumped over, if any (Devel::Cover's find_skipped_conditional).
-unsafe fn find_skipped(o: *mut OP) -> Option<*mut OP> {
+unsafe fn find_skipped(perl: &Perl, o: *mut OP) -> Option<*mut OP> {
     unsafe {
         let t = op_type(o);
         if t != OR && t != AND {
@@ -523,7 +529,7 @@ unsafe fn find_skipped(o: *mut OP) -> Option<*mut OP> {
         }
         let mut next = ptr(right.next());
         while !next.is_null() && op_type(next) == NULL {
-            next = (*next).op_next;
+            next = op_next(next);
         }
         if next.is_null() || next == o {
             return None;
@@ -532,11 +538,11 @@ unsafe fn find_skipped(o: *mut OP) -> Option<*mut OP> {
         if (nt != OR && nt != AND) || nt == t {
             return None;
         }
-        if (Op::from_raw_unchecked(next).flags() as u32 & libperl_sys::OPf_WANT) != libperl_sys::OPf_WANT_VOID {
+        if Op::from_raw_unchecked(next).want() != Some(Want::Void) {
             return None;
         }
-        let other = op_other(next);
-        if other.is_null() || (*o).op_next.is_null() || other != (*o).op_next {
+        let other = op_other(perl, next);
+        if other.is_null() || op_next(o).is_null() || other != op_next(o) {
             return None;
         }
         Some(next)
@@ -548,9 +554,9 @@ fn rs_cond_expr(perl: &Perl) -> *mut OP {
     unsafe {
         let op = perl.current_op().unwrap_unchecked().as_ptr();
         let chained = take_chained(op);
-        let other = op_other(op);
+        let other = op_other(perl, op);
         // Both arms empty: the path says nothing, look at the value.
-        let before = (other == (*op).op_next).then(|| truth_once(perl, (*perl.as_ptr()).Istack_sp));
+        let before = (other == op_next(op)).then(|| truth_once(perl, 0));
         let next = COND.call_original(perl);
         if let Some(st) = ST.as_mut() {
             let truth = before.unwrap_or(next == other);
@@ -574,7 +580,7 @@ unsafe fn cover_logop(perl: &Perl, hook: &PpHook) -> *mut OP {
         {
             // `and` goes on to its second operand when the first is
             // true, `or` when it is false.
-            let truth = (next == op_other(raw)) == (op_type(raw) == AND);
+            let truth = (next == op_other(perl, raw)) == (op_type(raw) == AND);
             resolve(&mut st.cond, &conds, if truth { 2 } else { 1 }, false);
         }
         next
@@ -594,23 +600,22 @@ unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
         let xor = t == XOR;
         let by_defined = t == DOR || t == DORASSIGN;
         let void = !matches!(t, ANDASSIGN | ORASSIGN | DORASSIGN)
-            && libperl_sys::Perl_gimme_V(perl.as_ptr()) as u32 == libperl_sys::G_VOID;
-        let other = if xor { std::ptr::null_mut() } else { op_other(raw) };
-        let after = (*raw).op_next;
+            && perl.gimme() == Want::Void;
+        let other = if xor { std::ptr::null_mut() } else { op_other(perl, raw) };
+        let after = op_next(raw);
         // xor does not branch, and a logop whose two ways out are the
         // same op tells nothing by where it goes.
-        let sp = (*perl.as_ptr()).Istack_sp;
         let before = if xor {
             // Both operands are on the stack. Devel::Cover notes the
             // truth of the top one, the second operand.
-            truth_once(perl, sp.sub(1));
-            Some(truth_once(perl, sp))
+            truth_once(perl, 1);
+            Some(truth_once(perl, 0))
         } else if other != after {
             None
         } else if by_defined {
             Some(top_truth(perl, true))
         } else {
-            Some(truth_once(perl, sp))
+            Some(truth_once(perl, 0))
         };
 
         let next = hook.call_original(perl);
@@ -649,24 +654,24 @@ unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
             // stack. It runs get_condition first, once.
             let mut reader = if xor { after } else { ptr(right.next()) };
             while !reader.is_null() && op_type(reader) == NULL {
-                reader = (*reader).op_next;
+                reader = op_next(reader);
             }
             if reader.is_null() {
                 return next;
             }
             let hijack: PpAddr = rs_get_condition;
-            let entry = st.pending.entry(reader as usize).or_insert_with(|| {
-                let orig = (*reader).op_ppaddr;
-                let ours = orig.is_some_and(|f| f as usize == hijack as usize);
-                Pending {
-                    orig: if ours { default_ppaddr(op_type(reader)) } else { orig },
-                    conds: Conds::default(),
-                    dor: false,
-                }
+            let was = Op::from_raw_unchecked(reader).set_ppaddr(hijack);
+            let entry = st.pending.entry(reader as usize).or_insert_with(|| Pending {
+                // Ours already, with the entry gone: what the op had
+                // before is lost.
+                orig: was
+                    .filter(|f| *f as usize != hijack as usize)
+                    .unwrap_or_else(|| default_ppaddr(reader)),
+                conds: Conds::default(),
+                dor: false,
             });
             entry.conds.push(raw as usize);
             entry.dor = by_defined && op_type(reader) == opcode::OP_NEXTSTATE as u32;
-            (*reader).op_ppaddr = Some(hijack);
         } else {
             // Short circuit. A chain `a || b || c` stopped by `a`
             // leaves all its logops at once.
@@ -676,7 +681,7 @@ unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
                     break;
                 }
                 st.cond.slot(up as usize)[3] += 1;
-                if (*up).op_next == after {
+                if op_next(up) == after {
                     break;
                 }
                 up = ptr(Op::from_raw_unchecked(up).first().and_then(|f| f.sibling()).and_then(|s| s.next()));
@@ -684,7 +689,7 @@ unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
             st.cond.slot(raw as usize)[3] += 1;
             let mut skipped = raw;
             for _ in 0..256 {
-                let Some(s) = find_skipped(skipped) else { break };
+                let Some(s) = find_skipped(perl, skipped) else { break };
                 st.cond.slot(s as usize)[2] += 1;
                 skipped = s;
             }
@@ -722,11 +727,12 @@ fn rs_get_condition(perl: &Perl) -> *mut OP {
         let op = perl.current_op().unwrap_unchecked().as_ptr();
         let t = op_type(op);
         let entry = ST.as_mut().and_then(|st| st.pending.remove(&(op as usize)));
+        let this = Op::from_raw_unchecked(op);
         let Some(entry) = entry else {
-            (*op).op_ppaddr = default_ppaddr(t);
+            this.set_ppaddr(default_ppaddr(op));
             return op;
         };
-        (*op).op_ppaddr = entry.orig;
+        this.set_ppaddr(entry.orig);
         // When this op is about to test the value and branch on it,
         // let it say what the value was: exact even for an object
         // with an overloaded `bool`, which top_truth takes for true.
@@ -739,8 +745,8 @@ fn rs_get_condition(perl: &Perl) -> *mut OP {
         };
         if !by_defined
             && let Some(hook) = tests
-            && entry.orig.is_some_and(|f| f as usize == hook as usize)
-            && op_other(op) != (*op).op_next
+            && entry.orig as usize == hook as usize
+            && op_other(perl, op) != op_next(op)
             && let Some(st) = ST.as_mut()
         {
             st.chained = Some((op as usize, entry.conds));
@@ -758,7 +764,7 @@ fn rs_get_condition(perl: &Perl) -> *mut OP {
 /// ended — count as false (Devel::Cover's finalise_conditions).
 fn finalise_conditions(st: &mut State) {
     for (op, entry) in std::mem::take(&mut st.pending) {
-        unsafe { (*(op as *mut OP)).op_ppaddr = entry.orig };
+        unsafe { Op::from_raw_unchecked(op as *const OP).set_ppaddr(entry.orig) };
         resolve(&mut st.cond, &entry.conds, 0, true);
     }
 }
