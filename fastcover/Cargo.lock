@@ -547,9 +547,9 @@ dependencies = [
 
 [[package]]
 name = "libperl-macros"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef8114bf19f87f67cd5862e1f82d4c7fa913d131d346bc95e5a310a5dc2721b8"
+checksum = "22cb33d00f1838be100e322b2428ca156006a3dddaeb1342234747d7878cdcf6"
 dependencies = [
  "libperl-config",
  "proc-macro2",
@@ -559,9 +559,9 @@ dependencies = [
 
 [[package]]
 name = "libperl-rs"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd6bfc7c128bba5ee82cc497068877931424546e6c9cc2b01b9d944b1165db57"
+checksum = "b43d818eb7ddc2d57a54bb3af3dd3f9a0f4cc5cf26c34f162101e0f4319f9232"
 dependencies = [
  "libperl-config",
  "libperl-macros",
@@ -579,9 +579,9 @@ dependencies = [
 
 [[package]]
 name = "libperl-sys"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2c8f644984a0b5fb9735a72c7bc7cfe72b1d474dc0ef3e002ac504055a45ac5"
+checksum = "3b4fcd92baedf6fb66789ed1f45d90613cb834b5732317521e5cf6133f9e2962"
 dependencies = [
  "bindgen",
  "libc",

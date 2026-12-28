@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "libperl-macros"
-version = "0.4.7"
+version = "0.4.9"
 dependencies = [
  "libperl-config",
  "proc-macro2",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "libperl-rs"
-version = "0.4.7"
+version = "0.4.9"
 dependencies = [
  "libperl-config",
  "libperl-macros",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "libperl-sys"
-version = "0.4.7"
+version = "0.4.9"
 dependencies = [
  "bindgen",
  "libc",

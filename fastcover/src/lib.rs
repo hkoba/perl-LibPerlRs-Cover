@@ -570,16 +570,13 @@ impl<'a> Report<'a> {
         for op in root.walk() {
             // A statement the optimiser removed is still listed (B
             // classes an ex-nextstate as a COP). It never runs.
-            let was = op.nulled_opcode();
             let removed = op.opcode() == Some(opcode::OP_NULL);
-            let t = if removed { was } else { op.opcode() };
-            if matches!(t, Some(opcode::OP_NEXTSTATE | opcode::OP_DBSTATE)) {
+            if let Some(cop) = op.as_cop(self.perl) {
                 // A statement nothing follows — the closing brace of
                 // a block, say — is not one.
                 if op.next().and_then(|n| n.next()).is_some()
                     && !not_statements.contains(&op.as_ptr())
                 {
-                    let cop = unsafe { Cop::from_raw_unchecked(op.as_ptr() as *const _) };
                     if let Some((file, line)) = self.locate(cop) {
                         let count =
                             if removed { 0 } else { self.st.table.get(op.as_ptr() as usize) };
@@ -708,17 +705,17 @@ impl<'a> Report<'a> {
     }
 
     fn sub(&mut self, cv: Cv, root: Op, listed: bool) {
-        let nextstate = opcode::OP_NEXTSTATE as u32;
+        // A statement the optimiser removed does not count here.
         let start = Self::sub_start(root)
-            .filter(|s| s.op_type_raw() == nextstate || s.op_type_raw() == opcode::OP_DBSTATE as u32);
-        let Some(start) = start else {
+            .filter(|s| s.opcode() != Some(opcode::OP_NULL))
+            .and_then(|s| Some((s, s.as_cop(self.perl)?)));
+        let Some((start, cop)) = start else {
             // No statement to locate the sub by: report what is
             // inside, without a subroutine entry.
             let stmts = self.statements(root);
             self.add_units(None, stmts);
             return;
         };
-        let cop = unsafe { Cop::from_raw_unchecked(start.as_ptr() as *const _) };
         let Some((file, line)) = self.locate(cop) else { return };
         let name = self.sub_name(cv);
         let sub = listed.then(|| self.st.table.get(start.as_ptr() as usize));

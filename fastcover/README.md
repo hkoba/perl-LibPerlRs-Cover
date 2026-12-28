@@ -1,6 +1,6 @@
 # LibPerlRs::Cover — Devel::Cover と出力互換のカバレッジ収集を Rust で書く実験
 
-libperl-rs 0.4.8 で書いた XS モジュール。statement と subroutine のカバレッジを収集し、
+libperl-rs 0.4.9 で書いた XS モジュール。statement と subroutine のカバレッジを収集し、
 Devel::Cover 1.52 の cover_db 形式で書き出す。レポートは Devel::Cover の `cover` コマンドを
 そのまま使う。
 
@@ -116,17 +116,20 @@ Devel::Cover 自身の動作が数に入るもの:
 - INIT / END ブロックと再定義前の sub の保持: `*mut CV` と `sv_refcnt_inc` → `Cv::refcnt_inc()`。
 - pad の中の無名 sub の走査: `Cv::inner_cvs` の自前の再帰 → `CvWalker::visit_tree`。
   `CvNode::depth` で「名前付き sub か main の直下かどうか」が分かる。
+- 文の op を COP として読む箇所: `Cop::from_raw_unchecked` (unsafe) → `Op::as_cop`。0.4.9
+  (hkoba/libperl-rs#41) で `as_cop` が op の種類だけで判定するようになり、全 op に対して呼んでも
+  `op_class` のコストがかからない。ex-nextstate も COP として返るので、文の判定もこれ 1 つで済む。
 
 残っている自前の部分:
 
-- `CvWalker::walk_tree` は使っていない。名前付き sub をファイル・行・名前順に並べたいことに加え、
-  同じコードかどうかを CV ではなく op 木 (`CvROOT`) で見分ける必要があるため。walker は CV の
-  アドレスで重複を除くので、`*foo = sub {...}` のクロージャのように「pad にある原型と stash に
-  ある複製が同じ木を共有する」場合、原型の下の無名 sub を複製 (名前付き sub) の側から
-  たどり直せない。そこで起点ごとに新しい `CvWalker` を作って `visit_tree` を呼び、
-  木の重複は自前の集合で除いている。
-- 文の op を COP として読む箇所は `Cop::from_raw_unchecked` のまま。`Op::as_cop` でも読めるが
-  (ex-nextstate も COP と見なす)、op の種類は判定済みで、全 op に対して `op_class` を呼ぶのを避けた。
+- `CvWalker::walk_tree` は使っていない。0.4.9 (hkoba/libperl-rs#40) で、`*foo = sub {...}` の
+  クロージャ (pad にある原型と stash にある複製が同じ op 木を共有する) は名前付き sub の側に
+  1 度だけ出るようになり、以前ここに書いた障害は無くなった。それでも使えないのは、起点を
+  自分で与えられないため。`walk_tree` の起点は main・その時点で残っている特殊ブロック・stash の
+  sub に固定だが、ここでは実行済みで perl が手放した INIT / END ブロックと、再定義される前の sub
+  (どちらも自前で保持している) も起点にする必要があり、名前付き sub はファイル・行・名前順に
+  並べたい。そこで起点ごとに新しい `CvWalker` で `visit_tree` を呼び、op 木 (`CvROOT`) の重複は
+  自前の集合で除いている。
 - `-Iblib/lib -Iblib/arch` では XSLoader が .so を見つけられず DynaLoader に落ち、
   起動が約 6ms 遅くなる。計測は install 後の配置で行うこと。
 

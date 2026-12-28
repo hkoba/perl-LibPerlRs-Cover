@@ -9,8 +9,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-libperl-rs = "0.4.8"
-libperl-sys = "0.4.8"
+libperl-rs = "0.4.9"
+libperl-sys = "0.4.9"
 
 [build-dependencies]
 libperl-config = "0.3.3"
