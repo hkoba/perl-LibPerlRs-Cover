@@ -1,6 +1,6 @@
 # LibPerlRs::Cover — Devel::Cover と出力互換のカバレッジ収集を Rust で書く実験
 
-libperl-rs 0.4.9 で書いた XS モジュール。statement と subroutine のカバレッジを収集し、
+libperl-rs 0.4.9 + 未リリースの `walk_tree_from` (hkoba/libperl-rs#44) で書いた XS モジュール。statement と subroutine のカバレッジを収集し、
 Devel::Cover 1.52 の cover_db 形式で書き出す。レポートは Devel::Cover の `cover` コマンドを
 そのまま使う。
 
@@ -122,14 +122,15 @@ Devel::Cover 自身の動作が数に入るもの:
 
 残っている自前の部分:
 
-- `CvWalker::walk_tree` は使っていない。0.4.9 (hkoba/libperl-rs#40) で、`*foo = sub {...}` の
-  クロージャ (pad にある原型と stash にある複製が同じ op 木を共有する) は名前付き sub の側に
-  1 度だけ出るようになり、以前ここに書いた障害は無くなった。それでも使えないのは、起点を
-  自分で与えられないため。`walk_tree` の起点は main・その時点で残っている特殊ブロック・stash の
-  sub に固定だが、ここでは実行済みで perl が手放した INIT / END ブロックと、再定義される前の sub
-  (どちらも自前で保持している) も起点にする必要があり、名前付き sub はファイル・行・名前順に
-  並べたい。そこで起点ごとに新しい `CvWalker` で `visit_tree` を呼び、op 木 (`CvROOT`) の重複は
-  自前の集合で除いている。
+- 起点 (main、特殊ブロック、名前付き sub) からの走査は `CvWalker::walk_tree_from`
+  (hkoba/libperl-rs#44) に任せている。起点は自分で組み立てる: 実行済みで perl が手放した
+  INIT / END ブロックと再定義される前の sub (どちらも自前で保持している) を足し、名前付き sub は
+  ファイル・行・名前順に並べる。`*foo = sub {...}` のクロージャ (pad にある原型と stash にある
+  複製が同じ op 木を共有する) を名前付き sub の側に 1 度だけ出す処理は walker が行う。
+  自前で残っているのは、同じ op 木 (`CvROOT`) を 2 度報告しないための集合だけ (同じ `sub {...}`
+  から作られた複数のクロージャは別の CV で、walker は CV で見分けるため)。
+  **この API は未リリース** で、`Cargo.toml` の `[patch.crates-io]` でブランチ
+  `gh-44-walk-tree-from` を参照している。リリース後は `[patch]` を外して版を上げること。
 - `-Iblib/lib -Iblib/arch` では XSLoader が .so を見つけられず DynaLoader に落ち、
   起動が約 6ms 遅くなる。計測は install 後の配置で行うこと。
 

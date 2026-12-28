@@ -528,6 +528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "libperl-config"
+version = "0.3.3"
+source = "git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from#f9bd12cace8d493e837623959ab844cfdd75a880"
+dependencies = [
+ "chrono",
+ "regex",
+]
+
+[[package]]
 name = "libperl-macrogen"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -548,10 +557,9 @@ dependencies = [
 [[package]]
 name = "libperl-macros"
 version = "0.4.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22cb33d00f1838be100e322b2428ca156006a3dddaeb1342234747d7878cdcf6"
+source = "git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from#f9bd12cace8d493e837623959ab844cfdd75a880"
 dependencies = [
- "libperl-config",
+ "libperl-config 0.3.3 (git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from)",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -560,10 +568,9 @@ dependencies = [
 [[package]]
 name = "libperl-rs"
 version = "0.4.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b43d818eb7ddc2d57a54bb3af3dd3f9a0f4cc5cf26c34f162101e0f4319f9232"
+source = "git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from#f9bd12cace8d493e837623959ab844cfdd75a880"
 dependencies = [
- "libperl-config",
+ "libperl-config 0.3.3 (git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from)",
  "libperl-macros",
  "libperl-sys",
 ]
@@ -572,7 +579,7 @@ dependencies = [
 name = "libperl-rs-cover"
 version = "0.0.1"
 dependencies = [
- "libperl-config",
+ "libperl-config 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "libperl-rs",
  "libperl-sys",
 ]
@@ -580,12 +587,11 @@ dependencies = [
 [[package]]
 name = "libperl-sys"
 version = "0.4.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b4fcd92baedf6fb66789ed1f45d90613cb834b5732317521e5cf6133f9e2962"
+source = "git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from#f9bd12cace8d493e837623959ab844cfdd75a880"
 dependencies = [
  "bindgen",
  "libc",
- "libperl-config",
+ "libperl-config 0.3.3 (git+https://github.com/hkoba/libperl-rs?branch=gh-44-walk-tree-from)",
  "libperl-macrogen",
  "phf",
  "quote",

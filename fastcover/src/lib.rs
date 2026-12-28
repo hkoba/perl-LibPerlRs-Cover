@@ -408,7 +408,6 @@ struct Report<'a> {
     last_ptr: *const c_char,
     last_loc: Option<Loc>,
     seen_root: HashSet<usize>,
-    named_roots: HashSet<usize>,
 }
 
 /// "(eval 12)[lib/Foo.pm:34]" -> ("lib/Foo.pm", 34)
@@ -473,7 +472,6 @@ impl<'a> Report<'a> {
             last_ptr: std::ptr::null(),
             last_loc: None,
             seen_root: HashSet::new(),
-            named_roots: HashSet::new(),
         }
     }
 
@@ -652,54 +650,49 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// One CV and, through its pad, the anonymous subs written in it.
+    /// The CVs to start from, in report order, and through their pads
+    /// the anonymous subs written in them.
     ///
     /// Devel::Cover 1.52 lists under the subroutine criterion the
     /// named subs, the phase blocks, and the anonymous subs directly
     /// inside a named sub or the main program; the statements of
     /// deeper ones are reported, the subs themselves are not.
-    fn cv(&mut self, cv: Cv, origin: CvOrigin) {
-        // A walker of its own for each starting point: code is told
-        // apart by op tree here (closures made from one `sub {...}`
-        // are separate CVs sharing a tree), not by CV as the walker
-        // does, and a nested sub skipped below has to be found again
-        // from the named sub it belongs to.
+    fn cvs(&mut self, roots: &[(Cv, CvOrigin)]) {
+        // The walker leaves a named sub found in a pad, and the
+        // prototype of a closure installed under a name, to the name.
         let mut nodes = Vec::new();
-        CvWalker::new(self.perl).visit_tree(cv, origin, &mut |node| nodes.push(*node));
-        // Nodes come parents first: while this is set, the nodes
-        // deeper than it are inside a sub that was skipped.
+        CvWalker::new(self.perl).walk_tree_from(roots, &mut |node| nodes.push(*node));
+        // Code is told apart by op tree here, not by CV as the walker
+        // does: closures made from one `sub {...}` are separate CVs
+        // sharing a tree. Nodes come parents first: while this is
+        // set, the nodes deeper than it are inside code seen before.
         let mut skip_below: Option<usize> = None;
+        // Origin of the starting point the current nodes belong to.
+        let mut origin = CvOrigin::Main;
         for node in nodes {
             if skip_below.is_some_and(|d| node.depth > d) {
                 continue;
             }
             skip_below = None;
             if node.depth == 0 {
-                let root = match origin {
-                    CvOrigin::Main => self.perl.main_root(),
-                    _ => node.cv.root_op(),
-                };
-                if let Some(root) = root
-                    && self.seen_root.insert(root.as_ptr() as usize)
-                {
-                    if origin == CvOrigin::Main {
-                        let stmts = self.statements(root);
-                        self.add_units(None, stmts);
-                    } else {
-                        self.sub(node.cv, root, true);
-                    }
-                }
-                continue;
+                origin = node.origin;
             }
-            let Some(root) = node.cv.root_op() else { continue };
-            let addr = root.as_ptr() as usize;
-            // A named sub's code is reported with that sub; code
-            // seen before is not reported twice.
-            if self.named_roots.contains(&addr) || !self.seen_root.insert(addr) {
+            let root = match node.origin {
+                CvOrigin::Main => self.perl.main_root(),
+                _ => node.cv.root_op(),
+            };
+            let Some(root) = root else { continue };
+            if !self.seen_root.insert(root.as_ptr() as usize) {
                 skip_below = Some(node.depth);
                 continue;
             }
-            let listed = node.depth == 1 && matches!(origin, CvOrigin::Main | CvOrigin::Named);
+            if node.origin == CvOrigin::Main {
+                let stmts = self.statements(root);
+                self.add_units(None, stmts);
+                continue;
+            }
+            let listed = node.depth == 0
+                || (node.depth == 1 && matches!(origin, CvOrigin::Main | CvOrigin::Named));
             self.sub(node.cv, root, listed);
         }
     }
@@ -757,10 +750,10 @@ impl<'a> Report<'a> {
             })
             .collect();
         keyed.sort_by(|a, b| (&a.0, a.1, &a.2).cmp(&(&b.0, b.1, &b.2)));
-        self.named_roots = keyed.iter().map(|k| k.4.as_ptr() as usize).collect();
 
+        let mut roots: Vec<(Cv, CvOrigin)> = Vec::new();
         if let Some(main) = perl.main_cv() {
-            self.cv(main, CvOrigin::Main);
+            roots.push((main, CvOrigin::Main));
         }
         let mut phase: Vec<(Cv, Phase)> = Vec::new();
         phase.extend(perl.special_blocks(Phase::Begin).into_iter().map(|cv| (cv, Phase::Begin)));
@@ -769,12 +762,9 @@ impl<'a> Report<'a> {
         phase.extend(self.st.ends.iter().map(|&cv| (cv, Phase::End)));
         // END blocks declared after the INIT phase
         phase.extend(perl.special_blocks(Phase::End).into_iter().map(|cv| (cv, Phase::End)));
-        for (cv, phase) in phase {
-            self.cv(cv, CvOrigin::Phase(phase));
-        }
-        for (_, _, _, cv, _) in keyed {
-            self.cv(cv, CvOrigin::Named);
-        }
+        roots.extend(phase.into_iter().map(|(cv, phase)| (cv, CvOrigin::Phase(phase))));
+        roots.extend(keyed.into_iter().map(|k| (k.3, CvOrigin::Named)));
+        self.cvs(&roots);
 
         self.write()
     }

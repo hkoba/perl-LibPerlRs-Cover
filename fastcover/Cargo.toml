@@ -9,6 +9,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+# walk_tree_from (hkoba/libperl-rs#44) is not released yet: taken from
+# its branch through [patch] below.
 libperl-rs = "0.4.9"
 libperl-sys = "0.4.9"
 
@@ -17,5 +19,10 @@ libperl-config = "0.3.3"
 
 [profile.release]
 debug = true
+
+[patch.crates-io]
+libperl-rs = { git = "https://github.com/hkoba/libperl-rs", branch = "gh-44-walk-tree-from" }
+libperl-sys = { git = "https://github.com/hkoba/libperl-rs", branch = "gh-44-walk-tree-from" }
+libperl-macros = { git = "https://github.com/hkoba/libperl-rs", branch = "gh-44-walk-tree-from" }
 
 [workspace]
