@@ -165,6 +165,11 @@ struct State {
     /// Whether time is: nanoseconds by statement, and the statement
     /// the clock is running for.
     timed: bool,
+    /// Whether pod coverage is, and the options Pod::Coverage is
+    /// asked with ("also_private-xx"): its answers are kept in the
+    /// database and hold for these options only.
+    pod: bool,
+    pod_options: String,
     time: Table<1>,
     last_stmt: usize,
     last_time: Instant,
@@ -189,6 +194,10 @@ struct State {
     /// op tree roots it was asked about.
     pool: HashMap<usize, Described>,
     described: HashSet<usize>,
+    /// What LibPerlRs::Cover::Pod said: whether the sub with this op
+    /// tree root is documented. No entry: not a sub Pod::Coverage
+    /// has an opinion on.
+    pods: HashMap<usize, bool>,
     /// Directory the program was started in; file names in the
     /// database are relative to it.
     dir: PathBuf,
@@ -796,6 +805,8 @@ fn _start(
     blib: IV,
     decisions: IV,
     timed: IV,
+    pod: IV,
+    pod_options: &str,
     script: &str,
     os: &str,
     perl_version: &str,
@@ -838,6 +849,8 @@ fn _start(
             table: Table::new(),
             decisions: decisions != 0,
             timed: timed != 0,
+            pod: pod != 0,
+            pod_options: pod_options.replace(['\t', '\n', ' '], "_"),
             time: Table::new(),
             last_stmt: 0,
             last_time: Instant::now(),
@@ -847,6 +860,7 @@ fn _start(
             chained: None,
             pool: HashMap::new(),
             described: HashSet::new(),
+            pods: HashMap::new(),
             dir,
             db,
             format,
@@ -927,7 +941,8 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Take in what LibPerlRs::Cover::Deparse::describe returned.
+/// Take in what LibPerlRs::Cover::Deparse::describe and
+/// LibPerlRs::Cover::Pod::describe returned.
 fn take_described(st: &mut State, text: &str) {
     for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
@@ -936,6 +951,12 @@ fn take_described(st: &mut State, text: &str) {
             ("r", 2) => {
                 if let Some(root) = addr(1) {
                     st.described.insert(root);
+                }
+                continue;
+            }
+            ("p", 3) => {
+                if let Some(root) = addr(1) {
+                    st.pods.insert(root, f[2] == "1");
                 }
                 continue;
             }
@@ -982,7 +1003,14 @@ fn _report(my_perl: &Perl, described: &str) -> String {
             for code in needs {
                 let root = code.root.as_ptr() as usize;
                 if seen.insert(root) {
-                    out.push_str(&format!("\n{}\t{}\t{}", if code.main { "m" } else { "s" }, root, code.cv));
+                    out.push_str(&format!(
+                        "\n{}\t{}\t{}\t{}{}",
+                        if code.main { "m" } else { "s" },
+                        root,
+                        code.cv,
+                        if code.wants { "d" } else { "" },
+                        if code.pod { "p" } else { "" },
+                    ));
                 }
             }
             out
@@ -1026,6 +1054,8 @@ struct Unit {
     /// The branches and conditions of this unit as just described by
     /// B::Deparse; empty when nobody asked.
     fresh: Vec<Dec>,
+    /// Whether Pod::Coverage, just asked, finds the sub documented.
+    fresh_pod: Option<bool>,
 }
 
 /// The code a unit was made from.
@@ -1036,7 +1066,10 @@ struct Code {
     main: bool,
     /// There are ops in it that can be a branch or a condition.
     wants: bool,
-    /// B::Deparse has been over it in this process.
+    /// It is a sub Pod::Coverage is to be asked about.
+    pod: bool,
+    /// B::Deparse and Pod::Coverage, as wanted, have been over it in
+    /// this process.
     described: bool,
 }
 
@@ -1399,6 +1432,7 @@ impl<'a> Report<'a> {
             cv: cv.as_ptr() as usize,
             main,
             wants,
+            pod: st.pod && !main && home.as_ref().is_some_and(|h| h.3.is_some()),
             described: st.described.contains(&(root.as_ptr() as usize)),
         };
         let mut fresh = if wants && !st.pool.is_empty() { self.fresh(root) } else { Vec::new() };
@@ -1423,13 +1457,14 @@ impl<'a> Report<'a> {
             (mine, fresh) = fresh.into_iter().partition(|(f, _)| *f == file);
             let fresh = mine.into_iter().map(|(_, dec)| dec).collect();
             let unit = if Some(file) == home_file {
-                Unit { line, name: name.clone(), sub, stmts, code, fresh }
+                let fresh_pod = st.pods.get(&(root.as_ptr() as usize)).copied().filter(|_| code.pod);
+                Unit { line, name: name.clone(), sub, stmts, code, fresh, fresh_pod }
             } else {
                 // statements that a "#line" directive puts in another file
                 let from = home_file.map_or(String::new(), |f| {
                     String::from_utf8_lossy(&self.files[f].norm).into_owned()
                 });
-                Unit { line, name: format!("{name} <{from}>"), sub: None, stmts, code, fresh }
+                Unit { line, name: format!("{name} <{from}>"), sub: None, stmts, code, fresh, fresh_pod: None }
             };
             self.files[file].units.push(unit);
         }
@@ -1568,11 +1603,12 @@ impl<'a> Report<'a> {
         let mut vecs = Vec::new();
         let mut needs = Vec::new();
         // Devel::Cover takes a file's digest when it meets its first
-        // statement: a file without statements is not reported.
-        for file in self.files.iter().filter(|f| f.units.iter().any(|u| !u.stmts.is_empty())) {
+        // statement: a file without statements is not reported. For
+        // pod coverage it takes the digest for a sub too.
+        for file in self.files.iter().filter(|f| f.units.iter().any(|u| !u.stmts.is_empty() || u.code.pod)) {
             let Ok(content) = fs::read(&file.abs) else { continue };
             let digest = out::md5_hex(&content);
-            let Some(Counts { statement, subroutine, branch, condition, time }) =
+            let Some(Counts { statement, subroutine, branch, condition, pod, time }) =
                 layout(st, &structure_dir, &digest, file, &mut needs)?
             else {
                 continue;
@@ -1588,7 +1624,7 @@ impl<'a> Report<'a> {
                 let flat: Vec<u64> = c.iter().flatten().copied().collect();
                 vec.push((name.as_bytes().to_vec(), bit_vec(&flat)));
             }
-            for (name, c) in [("statement", &statement), ("subroutine", &subroutine)] {
+            for (name, c) in [("pod", &pod), ("statement", &statement), ("subroutine", &subroutine)] {
                 if c.is_empty() {
                     continue;
                 }
@@ -1610,6 +1646,9 @@ impl<'a> Report<'a> {
         }
 
         let mut collected = vec![V::str("statement"), V::str("subroutine")];
+        if st.pod {
+            collected.insert(0, V::str("pod"));
+        }
         if st.decisions {
             collected.splice(0..0, [V::str("branch"), V::str("condition")]);
         }
@@ -1681,14 +1720,26 @@ struct StoredUnit {
     listed: bool,
     lines: Vec<u32>,
     decs: Vec<Dec>,
+    /// Listed under the pod criterion, as documented or as not.
+    pod: Option<bool>,
 }
 
 /// First line of a units file. A database holds either units with
-/// their branches and conditions or units without: a unit listed
-/// without them could not get them later, the positions after it
-/// being taken.
-fn units_header(decisions: bool) -> String {
-    format!("LibPerlRs::Cover units 2 {}", if decisions { "branch,condition" } else { "statement" })
+/// their branches and conditions (and likewise their pod entries) or
+/// units without: a unit listed without them could not get them
+/// later, the positions after it being taken.
+fn units_header(st: &State) -> String {
+    let mut mode = Vec::new();
+    if st.decisions {
+        mode.push("branch,condition".to_string());
+    }
+    if st.pod {
+        mode.push(["pod", st.pod_options.as_str()].join("-").trim_end_matches('-').to_string());
+    }
+    if mode.is_empty() {
+        mode.push("statement".to_string());
+    }
+    format!("LibPerlRs::Cover units 2 {}", mode.join(","))
 }
 
 fn parse_units(text: &str) -> Vec<StoredUnit> {
@@ -1704,7 +1755,13 @@ fn parse_units(text: &str) -> Vec<StoredUnit> {
                 // The name is the rest of the line.
                 name: f[4..].join("\t"),
                 decs: Vec::new(),
+                pod: None,
             }),
+            ("p", 2) => {
+                if let Some(unit) = units.last_mut() {
+                    unit.pod = Some(f[1] == "1");
+                }
+            }
             ("b", 5) | ("c", 8) => {
                 let (Some(unit), Some(idx), Some(optype), Some(line)) =
                     (units.last_mut(), num(1), num(2), num(3))
@@ -1727,11 +1784,14 @@ fn parse_units(text: &str) -> Vec<StoredUnit> {
     units
 }
 
-fn units_text(units: &[StoredUnit], decisions: bool) -> String {
-    let mut text = units_header(decisions) + "\n";
+fn units_text(units: &[StoredUnit], st: &State) -> String {
+    let mut text = units_header(st) + "\n";
     for u in units {
         let lines: Vec<String> = u.lines.iter().map(|l| l.to_string()).collect();
         text.push_str(&format!("u\t{}\t{}\t{}\t{}\n", u.line, u.listed as u8, lines.join(","), u.name));
+        if let Some(p) = u.pod {
+            text.push_str(&format!("p\t{}\n", p as u8));
+        }
         for d in &u.decs {
             match &d.what {
                 What::Branch { text: t } => {
@@ -1753,6 +1813,8 @@ struct Counts {
     subroutine: Vec<u64>,
     branch: Vec<Vec<u64>>,
     condition: Vec<Vec<u64>>,
+    /// 1 for a documented sub, 0 for one that is not.
+    pod: Vec<u64>,
     /// Nanoseconds, by statement.
     time: Vec<u64>,
 }
@@ -1776,7 +1838,7 @@ fn layout(
     side.lock().map_err(err)?;
     let mut text = String::new();
     side.read_to_string(&mut text).map_err(err)?;
-    if !text.is_empty() && text.lines().next() != Some(units_header(st.decisions).as_str()) {
+    if !text.is_empty() && text.lines().next() != Some(units_header(st).as_str()) {
         return Err(format!(
             "{} was written with other -coverage criteria, or by another version of LibPerlRs::Cover: \
              delete the coverage database",
@@ -1810,7 +1872,7 @@ fn layout(
                 placed.push(i);
             }
             None => {
-                if unit.code.wants && !unit.code.described {
+                if (unit.code.wants || unit.code.pod) && !unit.code.described {
                     needs.push(unit.code);
                     undescribed = true;
                 }
@@ -1821,6 +1883,7 @@ fn layout(
                     listed: unit.sub.is_some(),
                     lines: unit.stmts.iter().map(|s| s.0).collect(),
                     decs: unit.fresh.clone(),
+                    pod: unit.fresh_pod,
                 });
             }
         }
@@ -1837,6 +1900,8 @@ fn layout(
     let mut sub_index = Vec::with_capacity(stored.len());
     let mut branch_start = Vec::with_capacity(stored.len());
     let mut cond_start = Vec::with_capacity(stored.len());
+    let mut pod_index = Vec::with_capacity(stored.len());
+    let mut n_pod = 0usize;
     let (mut n_stmt, mut n_sub) = (0usize, 0usize);
     let mut branch: Vec<Vec<u64>> = Vec::new();
     let mut condition: Vec<Vec<u64>> = Vec::new();
@@ -1845,6 +1910,8 @@ fn layout(
         sub_index.push(n_sub);
         branch_start.push(branch.len());
         cond_start.push(condition.len());
+        pod_index.push(n_pod);
+        n_pod += u.pod.is_some() as usize;
         n_stmt += u.lines.len();
         n_sub += u.listed as usize;
         for d in &u.decs {
@@ -1856,6 +1923,7 @@ fn layout(
     let mut statement = vec![0u64; n_stmt];
     let mut time = vec![0u64; n_stmt];
     let mut subroutine = vec![0u64; n_sub];
+    let mut pod = vec![0u64; n_pod];
     for (unit, &i) in file.units.iter().zip(&placed) {
         for (k, s) in unit.stmts.iter().enumerate() {
             statement[stmt_start[i] + k] += s.1;
@@ -1863,6 +1931,9 @@ fn layout(
         }
         if let Some(calls) = unit.sub {
             subroutine[sub_index[i]] += calls;
+        }
+        if let Some(documented) = stored[i].pod {
+            pod[pod_index[i]] += documented as u64;
         }
         let decs = &stored[i].decs;
         if decs.is_empty() {
@@ -1907,6 +1978,9 @@ fn layout(
         if !condition.is_empty() {
             totals.push(("condition", V::Int(condition.len() as u64)));
         }
+        if n_pod > 0 {
+            totals.push(("pod", V::Int(n_pod as u64)));
+        }
         let totals = V::Map(totals.into_iter().map(|(k, v)| (k.as_bytes().to_vec(), v)).collect());
         let starts = vec![(b"-1".to_vec(), map([("__COVER__", V::Arr(vec![totals]))]))];
         let mut entries = vec![
@@ -1927,6 +2001,18 @@ fn layout(
                     stored
                         .iter()
                         .filter(|u| u.listed)
+                        .map(|u| V::Arr(vec![V::Int(u.line as u64), V::str(&u.name)]))
+                        .collect(),
+                ),
+            ));
+        }
+        if n_pod > 0 {
+            entries.push((
+                "pod",
+                V::Arr(
+                    stored
+                        .iter()
+                        .filter(|u| u.pod.is_some())
                         .map(|u| V::Arr(vec![V::Int(u.line as u64), V::str(&u.name)]))
                         .collect(),
                 ),
@@ -1962,9 +2048,9 @@ fn layout(
 
         side.set_len(0).map_err(err)?;
         side.seek(SeekFrom::Start(0)).map_err(err)?;
-        side.write_all(units_text(&stored, st.decisions).as_bytes()).map_err(err)?;
+        side.write_all(units_text(&stored, st).as_bytes()).map_err(err)?;
     }
-    Ok(Some(Counts { statement, subroutine, branch, condition, time }))
+    Ok(Some(Counts { statement, subroutine, branch, condition, pod, time }))
 }
 
 xs_boot! {

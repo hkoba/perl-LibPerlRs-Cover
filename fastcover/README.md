@@ -1,7 +1,7 @@
 # LibPerlRs::Cover — Devel::Cover と出力互換のカバレッジ収集を Rust で書く実験
 
 libperl-rs 0.4.9 + 未リリースの `walk_tree_from` (hkoba/libperl-rs#44) で書いた XS モジュール。
-statement / subroutine / branch / condition (指定すれば time も) のカバレッジを収集し、
+statement / subroutine / branch / condition (指定すれば pod と time も) のカバレッジを収集し、
 Devel::Cover 1.52 の cover_db 形式で書き出す。レポートは Devel::Cover の `cover` コマンドを
 そのまま使う。
 
@@ -15,10 +15,12 @@ cover
 
 ```sh
 perl -MLibPerlRs::Cover=-coverage,statement,subroutine ...   # 論理演算子のフックを入れない
-perl -MLibPerlRs::Cover=-coverage,all ...                    # time も取る
+perl -MLibPerlRs::Cover=-coverage,all ...                    # time と pod も取る
+perl -MLibPerlRs::Cover=-coverage,statement,subroutine,pod-also_private-xx ...
 ```
 
-実験であり、pod は未対応 (下の「未対応」を参照)。
+pod には Pod::Coverage が要る (`all` では、入っていなければ黙って省く)。`pod-` の後ろは
+Devel::Cover と同じく Pod::Coverage へのオプション。
 
 ## 結果 (2026-12-28, perl 5.42.3 thread-multi, Devel::Cover 1.52, Linux x86_64)
 
@@ -34,10 +36,13 @@ Plack のテストスイート (154 ファイル、fork した子を含め 199 �
 | 同、2 回目以降 (structure が db にある) | 23.3〜25.7s |
 | LibPerlRs::Cover `-coverage statement,subroutine` | 22.5〜25.5s |
 | LibPerlRs::Cover, `prove -j8`、空の db から / 2 回目以降 | 5.5s / 4.2s |
+| Devel::Cover 1.52、上の 4 基準 + pod | 101s |
+| LibPerlRs::Cover、上の 4 基準 + pod、空の db から | 32.5s |
+| 同、2 回目以降 | 23.7〜24.1s |
 
 スイート全体では、branch / condition を取る分は計測のばらつき (±1.5s) に埋もれる。
-空の db からの 1 回目が遅いのは、まだ記録の無い sub に対して B::Deparse を呼ぶため
-(下の「仕組み」)。
+空の db からの 1 回目が遅いのは、まだ記録の無い sub に対して B::Deparse (pod を取るなら
+Pod::Coverage も) を呼ぶため (下の「仕組み」)。2 回目以降は pod を取っても変わらない。
 
 1 プロセスあたり (`/usr/bin/perl` を直接起動、15 回の最小値):
 
@@ -76,6 +81,16 @@ branch と condition は、結果の数 (true / false、`!l` / `l&&!r` / `l&&r` 
     (176 行の branch は 1.52 が 46 + 77、こちらが 6 + 117 で、どちらも 123)。
   - `t/Plack-Middleware/stacktrace/multiple_exceptions.t:12` の `""` の overload の呼び出し回数。
     1.52 は 17、こちらは 13 (既知の差 5: 1.52 は条件の値を自分でも調べる)。
+- **pod** (Pod::Coverage 0.23、CountParents あり): 上の 4 基準に pod を足して比べた。
+  - コーパス 124 本: 107 本で 5 基準とも完全一致。pod の行があるのは 16 本 (46 行) で、
+    pod の値に差は無い。4 基準のときから増えた差は `delete_package` だけで、1.52 は
+    pod を取ると `Symbol::delete_package` のあるこのスクリプトで空の db を書く
+    (Devel::Cover の GH-313。開発版では直っている)。`pod` / `pod_nocp` / `uncoverable_pod`
+    (`pod-also_private-xx`、`pod-nocp-...` のオプション付き) も一致する。
+  - Plack: 8870 行のうち pod は 247 行で、全て一致。全体の差は上の `Util.pm`、`Accessor.pm`、
+    `multiple_exceptions.t` の 3 種類だけ。
+  - 1.52 は pod を取るとき、文が 1 つも無いファイルでも sub があれば報告する
+    (コーパスの `final_op`)。これも合わせてある。
 - `prove -j8` での結果は、直列実行と比べて `lib/Plack/App/WrapCGI.pm` の 7 行だけが違う。
   子プロセスの終了を待つ間のループで、回数が負荷に左右される箇所。
 - `cover` の text / html レポートは、この DB からそのまま生成できる (Sereal と JSON の両形式)。
@@ -121,6 +136,11 @@ branch と condition は、結果の数 (true / false、`!l` / `l&&!r` / `l&&r` 
   追記があったときだけ。`cover` は名前にドットのあるファイルを読まない。
   `.units` には sub ごとの branch / condition も入る: op の位置 (`Op::walk` での順番) と種類、
   行、テキスト。2 回目以降のプロセスは、op 木を同じ順にたどって op を見つけ、表を引く。
+- **pod**: Devel::Cover と同じく、sub ごとに Pod::Coverage (あれば Pod::Coverage::CountParents) に
+  「そのパッケージで文書化されているか」を聞く。`LibPerlRs::Cover::Pod` は Devel::Cover.pm の
+  `get_cover` のその部分を写したもの。答えは `.units` に sub ごとに記録するので、Pod::Coverage を
+  読み込むのも、db にまだ記録の無い sub に出会ったプロセスだけ (1.52 は毎プロセス、対象の
+  全パッケージについて聞く)。
 
 ## Devel::Cover 1.52 との既知の差
 
@@ -152,16 +172,18 @@ Devel::Cover 自身の動作が数に入るもの:
    db は LibPerlRs::Cover だけで使うこと。
 9. 1 つの db は、branch / condition を取る実行だけ、または取らない実行だけで使う。
    混ぜるとエラーにして書き出さない (取らない実行が登録した sub に、後から branch を
-   足す場所が無いため)。
+   足す場所が無いため)。pod も同じで、pod のオプション (`pod-also_private-xx` など) が
+   違う実行も混ぜられない。
 10. `#line` で別のファイルに置かれた branch / condition は、その sub の文がそのファイルに
     1 つも無い場合は報告しない。
-11. time は、文から次の文までの時間をそのまま足す。1.52 は対象外のファイルに入っている間の
+11. pod の結果は、ファイルの内容 (digest) が同じ間は db に記録したものを使い続ける。
+    pod が別のファイルにある場合 (`pod_from`、親クラスの pod を数える CountParents) は、
+    そのファイルだけを書き換えても db を作り直すまで反映されない。
+12. time は、文から次の文までの時間をそのまま足す。1.52 は対象外のファイルに入っている間の
     時間を除くが、こちらは除かない (対象外のコードの中の文に付き、報告されないだけ)。
 
 ## 未対応
 
-- pod。Pod::Coverage が要るが、この環境には入っておらず (Devel::Cover 自身も
-  "Pod coverage is unavailable" と言う)、突き合わせる相手が無い。
 - `-select` / `-ignore` / `-dir` / `-merge 0` / `-summary`。指定すると警告して無視する。
 - スレッド、非スレッド perl、5.42 以外の perl、Linux 以外: 未確認。
 - `require` したファイルのトップレベルの文 (1.52 も報告しない)。
@@ -218,6 +240,8 @@ branch / condition で、libperl-rs に包みが無く `libperl_sys` を直接�
 # Devel::Cover のテスト用スクリプトでの突き合わせ (CORPUS/tests/ に Devel::Cover の tests/ を置く)。
 # statement, subroutine, branch, condition を比べる
 zsh ../tools/diff-corpus.zsh CORPUS WORK
+# pod も比べる
+COVERAGE=statement,subroutine,branch,condition,pod zsh ../tools/diff-corpus.zsh CORPUS WORK
 
 # 実プロジェクト
 HARNESS_PERL_SWITCHES="-MDevel::Cover=-db,/tmp/dc,-coverage,statement,subroutine,branch,condition" prove -l -r t

@@ -31,7 +31,7 @@ for my $file (sort $cover->items) {
                     tr/\t\n/  / for @x;
                 } else {
                     @x = ($_->covered);
-                    push @x, $_->name if $_->can("name") && $criterion eq "subroutine";
+                    push @x, $_->name if $_->can("name") && $criterion =~ /^(?:subroutine|pod)$/;
                 }
                 join ":", @x;
             } @{ $c->location($line) };

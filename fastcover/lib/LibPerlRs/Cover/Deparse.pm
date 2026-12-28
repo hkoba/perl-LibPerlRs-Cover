@@ -267,9 +267,10 @@ sub one {
     $main ? $deparse->deparse(main_root, 0) : $deparse->deparse_sub($cv, 0);
 }
 
-# $want: the lines "kind <TAB> root address <TAB> CV address" the XS
-# side asked with, kind being "m" for the main program and "s" for
-# anything else. Returns, per line asked, "r <TAB> root" and, in the
+# $want: the lines "kind <TAB> root address <TAB> CV address <TAB>
+# flags" the XS side asked with, kind being "m" for the main program
+# and "s" for anything else; those with "d" among the flags are for
+# us. Returns, per such line, "r <TAB> root" and, in the
 # order Devel::Cover would have met them,
 #   b <TAB> op <TAB> cop <TAB> text
 #   c <TAB> op <TAB> cop <TAB> operator <TAB> left <TAB> right
@@ -282,8 +283,8 @@ sub describe {
     %Seen = ();
     @Out  = ();
     for my $line (split /\n/, $want) {
-        my ($kind, $root, $addr) = split /\t/, $line;
-        next unless defined $addr && $kind =~ /^[ms]$/;
+        my ($kind, $root, $addr, $flags) = split /\t/, $line;
+        next unless defined $flags && $flags =~ /d/ && $kind =~ /^[ms]$/;
         push @Out, "r\t$root";
         local $Cop = 0;
         eval {

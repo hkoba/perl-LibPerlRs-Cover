@@ -8,6 +8,10 @@
 # own tests/ directory). Results go to WORK_DIR/<script>/.
 emulate -L zsh
 
+# The criteria both are run with; COVERAGE=statement,subroutine,branch,condition,pod
+# adds pod.
+coverage=${COVERAGE:-statement,subroutine,branch,condition}
+
 here=${0:A:h}
 blib=$here/../fastcover/blib
 corpus=${1:?corpus dir}; work=${2:?work dir}; shift 2
@@ -26,10 +30,10 @@ integer same=0 differ=0 failed=0
 for s in $scripts; do
   d=$work/$s
   rm -rf $d; mkdir -p $d
-  timeout 60 perl -MDevel::Cover=-db,$d/dc,-silent,1,-coverage,statement,subroutine,branch,condition tests/$s \
+  timeout 60 perl -MDevel::Cover=-db,$d/dc,-silent,1,-coverage,$coverage tests/$s \
     >$d/dc.out 2>$d/dc.err </dev/null
   dc_status=$?
-  timeout 60 perl -Mblib=$blib -MLibPerlRs::Cover=-db,$d/rs,-silent,1 tests/$s \
+  timeout 60 perl -Mblib=$blib -MLibPerlRs::Cover=-db,$d/rs,-silent,1,-coverage,$coverage tests/$s \
     >$d/rs.out 2>$d/rs.err </dev/null
   rs_status=$?
   perl $here/dump-db.pl $d/dc >$d/dc.dump 2>$d/dc.dump.err || true

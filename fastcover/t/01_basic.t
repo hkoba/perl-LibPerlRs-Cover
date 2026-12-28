@@ -25,6 +25,13 @@ sub twice {
 }
 sub never { 1 }
 1;
+__END__
+
+=head2 twice
+
+Twice the number.
+
+=cut
 EOF
 
 spew("main.pl", <<'EOF');
@@ -73,6 +80,8 @@ sub by_line {
     my %r;
     my $s = $run->{count}{$file}{statement};
     push @{ $r{statement}{ $structure->{statement}[$_] } }, $s->[$_] for 0 .. $#$s;
+    my $p = $run->{count}{$file}{pod} || [];
+    $r{pod}{ $structure->{pod}[$_][1] } = $p->[$_] for 0 .. $#$p;
     my $c = $run->{count}{$file}{subroutine} || [];
     $r{subroutine}{ $structure->{subroutine}[$_][1] } = $c->[$_] for 0 .. $#$c;
     my $b = $run->{count}{$file}{branch} || [];
@@ -145,9 +154,24 @@ is_deeply $plain->{statement}, $main->{statement}, "... with the same statements
 $Db = "timed_db";
 run_once(qw(-coverage all));
 ($run) = runs();
-is_deeply $run->{collected}, [qw(branch condition statement subroutine time)], "collected, with time";
+is_deeply [grep $_ ne "pod", @{ $run->{collected} }],
+    [qw(branch condition statement subroutine time)], "collected, with time";
 my $time = $run->{count}{"main.pl"}{time};
 is scalar @$time, scalar @{ $run->{count}{"main.pl"}{statement} }, "a time for every statement";
 ok !grep(defined && !/^\d+$/, @$time), "... each a number of microseconds or nothing";
+
+# Pod: whether Pod::Coverage finds each sub documented.
+SKIP: {
+    skip "Pod::Coverage is not installed", 7 unless eval { require Pod::Coverage; 1 };
+    $Db = "pod_db";
+    run_once(qw(-coverage statement subroutine pod));
+    run_once(qw(-coverage statement subroutine pod));
+    my @runs = runs();
+    is_deeply $runs[0]{collected}, [qw(pod statement subroutine)], "collected, with pod";
+    my @foo = map by_line($_, "Foo.pm"), @runs;
+    is_deeply $foo[0]{pod}, { new => 0, twice => 1, never => 0 }, "pod of Foo.pm";
+    # ... without asking Pod::Coverage again.
+    is_deeply $foo[1], $foo[0], "both runs agree on it";
+}
 
 done_testing;
