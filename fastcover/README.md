@@ -1,6 +1,6 @@
 # LibPerlRs::Cover — Devel::Cover と出力互換のカバレッジ収集を Rust で書く実験
 
-libperl-rs 0.4.10 で書いた XS モジュール。
+libperl-rs 0.4.11 で書いた XS モジュール。
 statement / subroutine / branch / condition (指定すれば pod と time も) のカバレッジを収集し、
 Devel::Cover 1.52 の cover_db 形式で書き出す。レポートは Devel::Cover の `cover` コマンドを
 そのまま使う。
@@ -216,8 +216,7 @@ branch / condition で `libperl_sys` を直接使っていた箇所は、0.4.10 
 - コンテキスト: `Perl_gimme_V` と `OPf_WANT` → `Perl::gimme()` / `Op::want()` と `Want`。
 - exec のフックから Perl 側の書き出し処理を呼ぶ: `Perl_eval_pv` → `Perl::call_pv`。
 
-`other_unchecked` と `set_stack_peek` は hkoba/libperl-rs#49 で入った (0.4.10 の後、未リリース。
-`Cargo.toml` の `[patch.crates-io]` で master のコミットを指している)。これで `src/lib.rs` から
+`other_unchecked` と `set_stack_peek` は 0.4.11 (hkoba/libperl-rs#49) で入った。これで `src/lib.rs` から
 `libperl_sys` の直接呼び出しは無くなり、`libperl-sys` への依存も外した。
 
 - xor は両方の被演算子がスタックにあり、左辺 (先頭の 1 つ下) が `bool` の overload を持つときは

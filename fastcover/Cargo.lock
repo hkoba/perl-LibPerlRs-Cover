@@ -528,15 +528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libperl-config"
-version = "0.3.3"
-source = "git+https://github.com/hkoba/libperl-rs?rev=f59416d#f59416de1b7fb5f26dfe67c5e4008bd4af7b7f9f"
-dependencies = [
- "chrono",
- "regex",
-]
-
-[[package]]
 name = "libperl-macrogen"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -556,10 +547,11 @@ dependencies = [
 
 [[package]]
 name = "libperl-macros"
-version = "0.4.10"
-source = "git+https://github.com/hkoba/libperl-rs?rev=f59416d#f59416de1b7fb5f26dfe67c5e4008bd4af7b7f9f"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "604f4ff1e70b35449741cf499a54df45994d37897205e62db1ceadce7556ed6c"
 dependencies = [
- "libperl-config 0.3.3 (git+https://github.com/hkoba/libperl-rs?rev=f59416d)",
+ "libperl-config",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -567,10 +559,11 @@ dependencies = [
 
 [[package]]
 name = "libperl-rs"
-version = "0.4.10"
-source = "git+https://github.com/hkoba/libperl-rs?rev=f59416d#f59416de1b7fb5f26dfe67c5e4008bd4af7b7f9f"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "068fbc67f0f6c062e7b1bbe9a6732df8e1f8b84886d380cca2af9ecc5fe506dd"
 dependencies = [
- "libperl-config 0.3.3 (git+https://github.com/hkoba/libperl-rs?rev=f59416d)",
+ "libperl-config",
  "libperl-macros",
  "libperl-sys",
 ]
@@ -579,18 +572,19 @@ dependencies = [
 name = "libperl-rs-cover"
 version = "0.0.1"
 dependencies = [
- "libperl-config 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libperl-config",
  "libperl-rs",
 ]
 
 [[package]]
 name = "libperl-sys"
-version = "0.4.10"
-source = "git+https://github.com/hkoba/libperl-rs?rev=f59416d#f59416de1b7fb5f26dfe67c5e4008bd4af7b7f9f"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d425fbb3baa277bc52ac9b7e213d81c1afcf20a76553a5c15f38d17f32417355"
 dependencies = [
  "bindgen",
  "libc",
- "libperl-config 0.3.3 (git+https://github.com/hkoba/libperl-rs?rev=f59416d)",
+ "libperl-config",
  "libperl-macrogen",
  "phf",
  "quote",

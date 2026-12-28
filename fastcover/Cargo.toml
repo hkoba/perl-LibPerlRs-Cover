@@ -9,19 +9,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# set_stack_peek and other_unchecked (hkoba/libperl-rs#49) are merged
-# but not released yet: until they are, [patch] below takes master.
-libperl-rs = "0.4.10"
+libperl-rs = "0.4.11"
 
 [build-dependencies]
 libperl-config = "0.3.3"
 
 [profile.release]
 debug = true
-
-[patch.crates-io]
-libperl-rs = { git = "https://github.com/hkoba/libperl-rs", rev = "f59416d" }
-libperl-sys = { git = "https://github.com/hkoba/libperl-rs", rev = "f59416d" }
-libperl-macros = { git = "https://github.com/hkoba/libperl-rs", rev = "f59416d" }
 
 [workspace]
