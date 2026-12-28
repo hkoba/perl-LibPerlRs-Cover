@@ -26,7 +26,7 @@ integer same=0 differ=0 failed=0
 for s in $scripts; do
   d=$work/$s
   rm -rf $d; mkdir -p $d
-  timeout 60 perl -MDevel::Cover=-db,$d/dc,-silent,1,-coverage,statement,subroutine tests/$s \
+  timeout 60 perl -MDevel::Cover=-db,$d/dc,-silent,1,-coverage,statement,subroutine,branch,condition tests/$s \
     >$d/dc.out 2>$d/dc.err </dev/null
   dc_status=$?
   timeout 60 perl -Mblib=$blib -MLibPerlRs::Cover=-db,$d/rs,-silent,1 tests/$s \

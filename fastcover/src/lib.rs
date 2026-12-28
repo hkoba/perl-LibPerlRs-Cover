@@ -1,12 +1,15 @@
-//! LibPerlRs::Cover — experiment: collect statement and subroutine
-//! coverage with libperl-rs and write it as a Devel::Cover 1.52
-//! database, so that Devel::Cover's own `cover` reports on it.
+//! LibPerlRs::Cover — experiment: collect statement, subroutine,
+//! branch and condition coverage with libperl-rs and write it as a
+//! Devel::Cover 1.52 database, so that Devel::Cover's own `cover`
+//! reports on it.
 //!
-//! While the program runs, the only work is one table increment per
-//! statement (`pp_nextstate` hook). Everything Devel::Cover does
-//! through B / B::Deparse at the end of each process — finding the
-//! subs, walking their op trees, numbering the statements — happens
-//! here natively, in `_report`.
+//! While the program runs, the only work is a table update per
+//! statement and per logical op (pp hooks). What Devel::Cover does
+//! through B at the end of each process — finding the subs, walking
+//! their op trees, numbering what it finds — happens here natively,
+//! in `_report`. B::Deparse is still asked for the wording of
+//! branches and conditions, but only about subs the database has no
+//! record of (LibPerlRs::Cover::Deparse).
 
 #![allow(non_snake_case)]
 #![allow(static_mut_refs)]
@@ -20,11 +23,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::raw::c_char;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use libperl_rs::{
     opcode, perl_hook, xs_boot, xs_sub, Cop, Cv, CvOrigin, CvWalker, Op, OpFreeHook, Perl, Phase,
-    PpHook, StashWalker, IV, OP,
+    PpAddr, PpHook, StashWalker, IV, OP,
 };
 use out::{map, V};
 
@@ -32,24 +35,27 @@ use out::{map, V};
 const DB_FILE: &str = "cover.14";
 
 // ---------------------------------------------------------------
-// Run time: statement counts keyed by op address.
+// Run time: counts keyed by op address.
 
 #[derive(Clone, Copy)]
-struct Slot {
+struct Slot<const N: usize> {
     addr: usize,
-    count: u64,
+    v: [u64; N],
 }
 
-struct Table {
-    slots: Vec<Slot>,
+/// Open-addressing table from op address to `N` counters.
+struct Table<const N: usize> {
+    slots: Vec<Slot<N>>,
     used: usize,
     shift: u32,
 }
 
-impl Table {
+impl<const N: usize> Table<N> {
+    const EMPTY: Slot<N> = Slot { addr: 0, v: [0; N] };
+
     fn new() -> Self {
         let bits = 12;
-        Table { slots: vec![Slot { addr: 0, count: 0 }; 1 << bits], used: 0, shift: 64 - bits }
+        Table { slots: vec![Self::EMPTY; 1 << bits], used: 0, shift: 64 - bits }
     }
 
     #[inline]
@@ -57,33 +63,40 @@ impl Table {
         ((addr as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
     }
 
+    /// The counters of `addr`, made if need be.
     #[inline]
-    fn bump(&mut self, addr: usize) {
+    fn slot(&mut self, addr: usize) -> &mut [u64; N] {
         let mask = self.slots.len() - 1;
         let mut i = self.index(addr);
         loop {
-            let s = unsafe { self.slots.get_unchecked_mut(i) };
-            if s.addr == addr {
-                s.count += 1;
-                return;
+            let a = unsafe { self.slots.get_unchecked(i).addr };
+            if a == addr {
+                break;
             }
-            if s.addr == 0 {
-                *s = Slot { addr, count: 1 };
-                self.used += 1;
-                if self.used * 2 > self.slots.len() {
-                    self.grow();
-                }
-                return;
+            if a == 0 {
+                i = self.insert(addr, i);
+                break;
             }
             i = (i + 1) & mask;
         }
+        unsafe { &mut self.slots.get_unchecked_mut(i).v }
     }
 
     #[cold]
+    fn insert(&mut self, addr: usize, at: usize) -> usize {
+        self.slots[at] = Slot { addr, v: [0; N] };
+        self.used += 1;
+        if self.used * 2 > self.slots.len() {
+            self.grow();
+            return self.find(addr).unwrap_or(at);
+        }
+        at
+    }
+
     fn grow(&mut self) {
         let old = std::mem::take(&mut self.slots);
         self.shift -= 1;
-        self.slots = vec![Slot { addr: 0, count: 0 }; old.len() * 2];
+        self.slots = vec![Self::EMPTY; old.len() * 2];
         let mask = self.slots.len() - 1;
         for s in old.into_iter().filter(|s| s.addr != 0) {
             let mut i = self.index(s.addr);
@@ -109,22 +122,33 @@ impl Table {
         }
     }
 
-    fn get(&self, addr: usize) -> u64 {
-        self.find(addr).map_or(0, |i| self.slots[i].count)
+    fn vals(&self, addr: usize) -> [u64; N] {
+        self.find(addr).map_or([0; N], |i| self.slots[i].v)
     }
 
     fn reset(&mut self) {
         for s in &mut self.slots {
-            s.count = 0;
+            s.v = [0; N];
         }
     }
 
     /// The op at `addr` is being freed: whatever is compiled at this
-    /// address next is a different statement.
+    /// address next is a different op.
     fn forget(&mut self, addr: usize) {
         if let Some(i) = self.find(addr) {
-            self.slots[i].count = 0;
+            self.slots[i].v = [0; N];
         }
+    }
+}
+
+impl Table<1> {
+    #[inline]
+    fn bump(&mut self, addr: usize) {
+        self.slot(addr)[0] += 1;
+    }
+
+    fn get(&self, addr: usize) -> u64 {
+        self.vals(addr)[0]
     }
 }
 
@@ -135,7 +159,36 @@ enum Format {
 }
 
 struct State {
-    table: Table,
+    table: Table<1>,
+    /// Whether branches and conditions are collected too.
+    decisions: bool,
+    /// Whether time is: nanoseconds by statement, and the statement
+    /// the clock is running for.
+    timed: bool,
+    time: Table<1>,
+    last_stmt: usize,
+    last_time: Instant,
+    /// `?:` / if-else, by op: times the condition was true, false.
+    branch: Table<2>,
+    /// `&&`, `||`, `//`, `xor` and their assigning forms, by op:
+    /// Devel::Cover's "conditional array" —
+    /// 0: 1 while an xor whose first operand was true is pending,
+    /// 1: second operand evaluated and false,
+    /// 2: second operand evaluated and true,
+    /// 3: short-circuited (xor: second operand false),
+    /// 4: xor, second operand true,
+    /// 5: 1 when last run in void context.
+    cond: Table<6>,
+    /// Ops whose `op_ppaddr` is [`rs_get_condition`] for the moment,
+    /// waiting to read the value of a second operand.
+    pending: AddrMap<Pending>,
+    /// Logops whose second operand's value the op at this address is
+    /// about to test: its hook settles them (see rs_get_condition).
+    chained: Option<(usize, Conds)>,
+    /// What LibPerlRs::Cover::Deparse said, by op address, and the
+    /// op tree roots it was asked about.
+    pool: HashMap<usize, Described>,
+    described: HashSet<usize>,
     /// Directory the program was started in; file names in the
     /// database are relative to it.
     dir: PathBuf,
@@ -160,7 +213,80 @@ struct State {
     done: bool,
 }
 
+/// A few op addresses, without a heap allocation for the usual few.
+#[derive(Default)]
+struct Conds {
+    n: usize,
+    few: [usize; 3],
+    more: Vec<usize>,
+}
+
+impl Conds {
+    #[inline]
+    fn push(&mut self, op: usize) {
+        if self.n < self.few.len() {
+            self.few[self.n] = op;
+            self.n += 1;
+        } else {
+            self.more.push(op);
+        }
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.few[..self.n].iter().chain(&self.more).copied()
+    }
+}
+
+/// Hashes an op address by one multiplication.
+#[derive(Default)]
+struct AddrHasher(u64);
+
+impl std::hash::Hasher for AddrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    #[inline]
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type AddrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<AddrHasher>>;
+
+/// See [`State::pending`].
+struct Pending {
+    /// What `op_ppaddr` was.
+    orig: Option<PpAddr>,
+    /// The logops waiting for this op.
+    conds: Conds,
+    /// Read definedness instead of truth.
+    dor: bool,
+}
+
+/// One branch or condition as B::Deparse sees it.
+struct Described {
+    /// Position in the order Devel::Cover would have met them.
+    seq: usize,
+    /// Address of the statement it is reported at.
+    cop: usize,
+    what: What,
+}
+
+#[derive(Clone)]
+enum What {
+    Branch { text: String },
+    Cond { op: String, left: String, right: String },
+}
+
 static mut ST: Option<State> = None;
+/// The state while counting is paused: the hooks find `ST` empty.
+static mut PAUSED: Option<State> = None;
 static NEXTSTATE: PpHook = PpHook::new();
 static PADRANGE: PpHook = PpHook::new();
 static EXEC: PpHook = PpHook::new();
@@ -171,6 +297,25 @@ fn rs_nextstate(perl: &Perl) -> *mut OP {
     unsafe {
         if let Some(st) = ST.as_mut() {
             st.table.bump(perl.current_op().unwrap_unchecked().as_ptr() as usize);
+        }
+        NEXTSTATE.call_original(perl)
+    }
+}
+
+/// The nextstate hook under `-coverage time`: the time from one
+/// statement to the next goes to the first, as in Devel::Cover.
+#[perl_hook]
+fn rs_nextstate_timed(perl: &Perl) -> *mut OP {
+    unsafe {
+        if let Some(st) = ST.as_mut() {
+            let addr = perl.current_op().unwrap_unchecked().as_ptr() as usize;
+            st.table.bump(addr);
+            let now = Instant::now();
+            if st.last_stmt != 0 {
+                st.time.slot(st.last_stmt)[0] += now.duration_since(st.last_time).as_nanos() as u64;
+            }
+            st.last_stmt = addr;
+            st.last_time = now;
         }
         NEXTSTATE.call_original(perl)
     }
@@ -217,13 +362,19 @@ fn rs_padrange(perl: &Perl) -> *mut OP {
 #[perl_hook]
 fn rs_exec(perl: &Perl) -> *mut OP {
     unsafe {
-        if let Some(st) = ST.as_mut()
-            && !st.done
-        {
-            let _ = Report::new(perl, st).run();
+        if ST.as_ref().is_some_and(|st| !st.done) {
+            // Through Perl: describing new subs takes B::Deparse.
+            libperl_sys::Perl_eval_pv(perl.as_ptr(), c"LibPerlRs::Cover::_finish()".as_ptr(), 0);
             // Should the exec fail, the END block reports the rest.
-            st.table.reset();
-            st.start = now();
+            if let Some(st) = ST.as_mut() {
+                st.done = false;
+                st.table.reset();
+                st.branch.reset();
+                st.cond.reset();
+                st.time.reset();
+                st.last_stmt = 0;
+                st.start = now();
+            }
         }
         EXEC.call_original(perl)
     }
@@ -232,13 +383,396 @@ fn rs_exec(perl: &Perl) -> *mut OP {
 #[perl_hook]
 fn rs_opfree(perl: &Perl, op: *mut OP) {
     unsafe {
-        if Op::from_raw_unchecked(op).op_type_raw() == opcode::OP_NEXTSTATE as u32
-            && let Some(st) = ST.as_mut()
-        {
-            st.table.forget(op as usize);
+        if let Some(st) = ST.as_mut() {
+            let t = Op::from_raw_unchecked(op).op_type_raw();
+            if t == opcode::OP_NEXTSTATE as u32 {
+                st.table.forget(op as usize);
+                if st.timed {
+                    st.time.forget(op as usize);
+                    if st.last_stmt == op as usize {
+                        st.last_stmt = 0;
+                    }
+                }
+            } else if st.decisions {
+                if t == COND_EXPR {
+                    st.branch.forget(op as usize);
+                } else if is_logop(t) {
+                    st.cond.forget(op as usize);
+                }
+                if !st.pending.is_empty() {
+                    st.pending.remove(&(op as usize));
+                }
+            }
         }
         OPFREE.call_previous(perl, op)
     }
+}
+
+// ---------------------------------------------------------------
+// Run time: branches and conditions. This is Devel::Cover 1.52's
+// cover_cond / cover_logop / get_condition, with one difference: the
+// truth of the first operand is read from where the op went rather
+// than by looking at the value a second time, so that an overloaded
+// `bool` or a tied variable is not asked twice.
+
+const AND: u32 = opcode::OP_AND as u32;
+const OR: u32 = opcode::OP_OR as u32;
+const DOR: u32 = opcode::OP_DOR as u32;
+const XOR: u32 = opcode::OP_XOR as u32;
+const ANDASSIGN: u32 = opcode::OP_ANDASSIGN as u32;
+const ORASSIGN: u32 = opcode::OP_ORASSIGN as u32;
+const DORASSIGN: u32 = opcode::OP_DORASSIGN as u32;
+const COND_EXPR: u32 = opcode::OP_COND_EXPR as u32;
+const NULL: u32 = opcode::OP_NULL as u32;
+
+fn is_logop(t: u32) -> bool {
+    matches!(t, AND | OR | DOR | XOR | ANDASSIGN | ORASSIGN | DORASSIGN)
+}
+
+#[inline]
+unsafe fn op_type(op: *const OP) -> u32 {
+    unsafe { Op::from_raw_unchecked(op).op_type_raw() }
+}
+
+#[inline]
+unsafe fn op_other(op: *const OP) -> *mut OP {
+    unsafe { (*(op as *const libperl_sys::LOGOP)).op_other }
+}
+
+#[inline]
+unsafe fn ptr(op: Option<Op>) -> *mut OP {
+    op.map_or(std::ptr::null_mut(), |o| o.as_ptr())
+}
+
+/// The value on top of the stack, as a boolean (`defined`: as
+/// defined-or sees it). An object with overloading counts as true:
+/// the program may never ask it, so neither do we.
+unsafe fn top_truth(perl: &Perl, defined: bool) -> bool {
+    unsafe {
+        let my = perl.as_ptr();
+        let sv = *(*my).Istack_sp;
+        if sv.is_null() {
+            return false;
+        }
+        if defined {
+            return libperl_sys::SvOK(sv) != 0;
+        }
+        if libperl_sys::SvROK(sv) != 0 && libperl_sys::SvAMAGIC(sv) {
+            return true;
+        }
+        libperl_sys::SvTRUE(my, sv)
+    }
+}
+
+/// The truth of a value the op about to run will test, taken the one
+/// time the program takes it: when asking runs code — an overloaded
+/// `bool`, a tied variable — the plain boolean is left in its place
+/// for the op to find.
+unsafe fn truth_once(perl: &Perl, slot: *mut *mut libperl_sys::SV) -> bool {
+    unsafe {
+        let my = perl.as_ptr();
+        let sv = *slot;
+        if sv.is_null() {
+            return false;
+        }
+        let asks = (libperl_sys::SvROK(sv) != 0 && libperl_sys::SvAMAGIC(sv)) || libperl_sys::SvGMAGICAL(sv) != 0;
+        let truth = libperl_sys::SvTRUE(my, sv);
+        if asks {
+            *slot = libperl_sys::boolSV(my, truth);
+        }
+        truth
+    }
+}
+
+/// The conditions [`rs_get_condition`] left for `op` to settle, if
+/// `op` is the one they were left for.
+unsafe fn take_chained(op: *mut OP) -> Option<Conds> {
+    unsafe {
+        let st = ST.as_mut()?;
+        let (target, conds) = st.chained.take()?;
+        (target == op as usize).then_some(conds)
+    }
+}
+
+/// The pp function perl would give an op of this type now.
+unsafe fn default_ppaddr(t: u32) -> Option<PpAddr> {
+    unsafe { *(&raw const libperl_sys::PL_ppaddr).cast::<Option<PpAddr>>().add(t as usize) }
+}
+
+/// For `if ($a || $b)` and `unless ($a && $b)` the peephole optimiser
+/// lets the inner logop jump past the outer one. Finds the op that
+/// was jumped over, if any (Devel::Cover's find_skipped_conditional).
+unsafe fn find_skipped(o: *mut OP) -> Option<*mut OP> {
+    unsafe {
+        let t = op_type(o);
+        if t != OR && t != AND {
+            return None;
+        }
+        let mut right = Op::from_raw_unchecked(o).first()?.sibling()?;
+        while let Some(s) = right.sibling() {
+            right = s;
+        }
+        let mut next = ptr(right.next());
+        while !next.is_null() && op_type(next) == NULL {
+            next = (*next).op_next;
+        }
+        if next.is_null() || next == o {
+            return None;
+        }
+        let nt = op_type(next);
+        if (nt != OR && nt != AND) || nt == t {
+            return None;
+        }
+        if (Op::from_raw_unchecked(next).flags() as u32 & libperl_sys::OPf_WANT) != libperl_sys::OPf_WANT_VOID {
+            return None;
+        }
+        let other = op_other(next);
+        if other.is_null() || (*o).op_next.is_null() || other != (*o).op_next {
+            return None;
+        }
+        Some(next)
+    }
+}
+
+#[perl_hook]
+fn rs_cond_expr(perl: &Perl) -> *mut OP {
+    unsafe {
+        let op = perl.current_op().unwrap_unchecked().as_ptr();
+        let chained = take_chained(op);
+        let other = op_other(op);
+        // Both arms empty: the path says nothing, look at the value.
+        let before = (other == (*op).op_next).then(|| truth_once(perl, (*perl.as_ptr()).Istack_sp));
+        let next = COND.call_original(perl);
+        if let Some(st) = ST.as_mut() {
+            let truth = before.unwrap_or(next == other);
+            st.branch.slot(op as usize)[!truth as usize] += 1;
+            if let Some(conds) = chained {
+                resolve(&mut st.cond, &conds, if truth { 2 } else { 1 }, false);
+            }
+        }
+        next
+    }
+}
+
+#[inline]
+unsafe fn cover_logop(perl: &Perl, hook: &PpHook) -> *mut OP {
+    unsafe {
+        let raw = perl.current_op().unwrap_unchecked().as_ptr();
+        let chained = take_chained(raw);
+        let next = cover_logop_op(perl, hook);
+        if let Some(conds) = chained
+            && let Some(st) = ST.as_mut()
+        {
+            // `and` goes on to its second operand when the first is
+            // true, `or` when it is false.
+            let truth = (next == op_other(raw)) == (op_type(raw) == AND);
+            resolve(&mut st.cond, &conds, if truth { 2 } else { 1 }, false);
+        }
+        next
+    }
+}
+
+#[inline]
+unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
+    unsafe {
+        let op = perl.current_op().unwrap_unchecked();
+        let raw = op.as_ptr();
+        let t = op.op_type_raw();
+        let Some(first) = op.first() else { return hook.call_original(perl) };
+        if first.op_type_raw() == opcode::OP_ITER as u32 {
+            return hook.call_original(perl); // a loop
+        }
+        let xor = t == XOR;
+        let by_defined = t == DOR || t == DORASSIGN;
+        let void = !matches!(t, ANDASSIGN | ORASSIGN | DORASSIGN)
+            && libperl_sys::Perl_gimme_V(perl.as_ptr()) as u32 == libperl_sys::G_VOID;
+        let other = if xor { std::ptr::null_mut() } else { op_other(raw) };
+        let after = (*raw).op_next;
+        // xor does not branch, and a logop whose two ways out are the
+        // same op tells nothing by where it goes.
+        let sp = (*perl.as_ptr()).Istack_sp;
+        let before = if xor {
+            // Both operands are on the stack. Devel::Cover notes the
+            // truth of the top one, the second operand.
+            truth_once(perl, sp.sub(1));
+            Some(truth_once(perl, sp))
+        } else if other != after {
+            None
+        } else if by_defined {
+            Some(top_truth(perl, true))
+        } else {
+            Some(truth_once(perl, sp))
+        };
+
+        let next = hook.call_original(perl);
+
+        // Not held across the call: the op may have run Perl code.
+        let Some(st) = ST.as_mut() else { return next };
+        let evaluated = xor
+            || match before {
+                Some(left) => left == matches!(t, AND | ANDASSIGN),
+                None => next == other,
+            };
+        st.cond.slot(raw as usize)[5] = void as u64;
+        let Some(right) = first.sibling() else { return next };
+
+        if evaluated {
+            let jumps = matches!(
+                right.opcode(),
+                Some(
+                    opcode::OP_NEXT
+                        | opcode::OP_LAST
+                        | opcode::OP_REDO
+                        | opcode::OP_GOTO
+                        | opcode::OP_RETURN
+                        | opcode::OP_DIE
+                )
+            );
+            if void || jumps {
+                // Nobody will look at the second operand's value.
+                st.cond.slot(raw as usize)[2] += 1;
+                return next;
+            }
+            if xor && before == Some(true) {
+                st.cond.slot(raw as usize)[0] = 1;
+            }
+            // The op that finds the second operand's value on the
+            // stack. It runs get_condition first, once.
+            let mut reader = if xor { after } else { ptr(right.next()) };
+            while !reader.is_null() && op_type(reader) == NULL {
+                reader = (*reader).op_next;
+            }
+            if reader.is_null() {
+                return next;
+            }
+            let hijack: PpAddr = rs_get_condition;
+            let entry = st.pending.entry(reader as usize).or_insert_with(|| {
+                let orig = (*reader).op_ppaddr;
+                let ours = orig.is_some_and(|f| f as usize == hijack as usize);
+                Pending {
+                    orig: if ours { default_ppaddr(op_type(reader)) } else { orig },
+                    conds: Conds::default(),
+                    dor: false,
+                }
+            });
+            entry.conds.push(raw as usize);
+            entry.dor = by_defined && op_type(reader) == opcode::OP_NEXTSTATE as u32;
+            (*reader).op_ppaddr = Some(hijack);
+        } else {
+            // Short circuit. A chain `a || b || c` stopped by `a`
+            // leaves all its logops at once.
+            let mut up = ptr(right.next());
+            for _ in 0..256 {
+                if up.is_null() || op_type(up) != t {
+                    break;
+                }
+                st.cond.slot(up as usize)[3] += 1;
+                if (*up).op_next == after {
+                    break;
+                }
+                up = ptr(Op::from_raw_unchecked(up).first().and_then(|f| f.sibling()).and_then(|s| s.next()));
+            }
+            st.cond.slot(raw as usize)[3] += 1;
+            let mut skipped = raw;
+            for _ in 0..256 {
+                let Some(s) = find_skipped(skipped) else { break };
+                st.cond.slot(s as usize)[2] += 1;
+                skipped = s;
+            }
+        }
+        next
+    }
+}
+
+/// Credit the logops waiting in `conds` with the value their second
+/// operand had (`value`: 1 false, 2 true), or with "false" when the
+/// program ended before it was read (Devel::Cover's add_condition).
+fn resolve(cond: &mut Table<6>, conds: &Conds, mut value: usize, last: bool) {
+    for op in conds.iter() {
+        let c = cond.slot(op);
+        let first_was_true = c[0] == 1;
+        c[0] = 0;
+        if last {
+            value = 1;
+        }
+        if first_was_true {
+            value += 2; // an xor
+        }
+        if value <= 4 {
+            c[value] += 1;
+        }
+    }
+}
+
+/// Stands in for the pp function of the op that follows a second
+/// operand: read the operand's value, put the real function back and
+/// have the op run again.
+#[perl_hook]
+fn rs_get_condition(perl: &Perl) -> *mut OP {
+    unsafe {
+        let op = perl.current_op().unwrap_unchecked().as_ptr();
+        let t = op_type(op);
+        let entry = ST.as_mut().and_then(|st| st.pending.remove(&(op as usize)));
+        let Some(entry) = entry else {
+            (*op).op_ppaddr = default_ppaddr(t);
+            return op;
+        };
+        (*op).op_ppaddr = entry.orig;
+        // When this op is about to test the value and branch on it,
+        // let it say what the value was: exact even for an object
+        // with an overloaded `bool`, which top_truth takes for true.
+        let by_defined = entry.dor || t == DOR || t == DORASSIGN;
+        let tests: Option<PpAddr> = match t {
+            AND => Some(rs_and),
+            OR => Some(rs_or),
+            COND_EXPR => Some(rs_cond_expr),
+            _ => None,
+        };
+        if !by_defined
+            && let Some(hook) = tests
+            && entry.orig.is_some_and(|f| f as usize == hook as usize)
+            && op_other(op) != (*op).op_next
+            && let Some(st) = ST.as_mut()
+        {
+            st.chained = Some((op as usize, entry.conds));
+            return op;
+        }
+        let truth = top_truth(perl, by_defined);
+        if let Some(st) = ST.as_mut() {
+            resolve(&mut st.cond, &entry.conds, if truth { 2 } else { 1 }, false);
+        }
+        op
+    }
+}
+
+/// The second operands nobody read — the program left the sub, or
+/// ended — count as false (Devel::Cover's finalise_conditions).
+fn finalise_conditions(st: &mut State) {
+    for (op, entry) in std::mem::take(&mut st.pending) {
+        unsafe { (*(op as *mut OP)).op_ppaddr = entry.orig };
+        resolve(&mut st.cond, &entry.conds, 0, true);
+    }
+}
+
+macro_rules! logop_hooks {
+    ($($slot:ident $name:ident;)*) => {$(
+        static $slot: PpHook = PpHook::new();
+        #[perl_hook]
+        fn $name(perl: &Perl) -> *mut OP {
+            unsafe { cover_logop(perl, &$slot) }
+        }
+    )*};
+}
+
+static COND: PpHook = PpHook::new();
+logop_hooks! {
+    H_AND rs_and;
+    H_OR rs_or;
+    H_DOR rs_dor;
+    H_XOR rs_xor;
+    H_ANDASSIGN rs_andassign;
+    H_ORASSIGN rs_orassign;
+    H_DORASSIGN rs_dorassign;
 }
 
 /// With LIBPERLRS_COVER_TIMING set, say how long a phase took.
@@ -260,6 +794,8 @@ fn _start(
     format: &str,
     inc: &str,
     blib: IV,
+    decisions: IV,
+    timed: IV,
     script: &str,
     os: &str,
     perl_version: &str,
@@ -300,6 +836,17 @@ fn _start(
     unsafe {
         ST = Some(State {
             table: Table::new(),
+            decisions: decisions != 0,
+            timed: timed != 0,
+            time: Table::new(),
+            last_stmt: 0,
+            last_time: Instant::now(),
+            branch: Table::new(),
+            cond: Table::new(),
+            pending: AddrMap::default(),
+            chained: None,
+            pool: HashMap::new(),
+            described: HashSet::new(),
             dir,
             db,
             format,
@@ -317,10 +864,21 @@ fn _start(
         // BEGIN and CHECK blocks are freed after they ran unless
         // perl is told to keep them.
         my_perl.save_begin_blocks(true);
-        NEXTSTATE.install(my_perl, opcode::OP_NEXTSTATE, rs_nextstate);
+        let nextstate: PpAddr = if timed != 0 { rs_nextstate_timed } else { rs_nextstate };
+        NEXTSTATE.install(my_perl, opcode::OP_NEXTSTATE, nextstate);
         PADRANGE.install(my_perl, opcode::OP_PADRANGE, rs_padrange);
         EXEC.install(my_perl, opcode::OP_EXEC, rs_exec);
         OPFREE.install(my_perl, rs_opfree);
+        if decisions != 0 {
+            COND.install(my_perl, opcode::OP_COND_EXPR, rs_cond_expr);
+            H_AND.install(my_perl, opcode::OP_AND, rs_and);
+            H_OR.install(my_perl, opcode::OP_OR, rs_or);
+            H_DOR.install(my_perl, opcode::OP_DOR, rs_dor);
+            H_XOR.install(my_perl, opcode::OP_XOR, rs_xor);
+            H_ANDASSIGN.install(my_perl, opcode::OP_ANDASSIGN, rs_andassign);
+            H_ORASSIGN.install(my_perl, opcode::OP_ORASSIGN, rs_orassign);
+            H_DORASSIGN.install(my_perl, opcode::OP_DORASSIGN, rs_dorassign);
+        }
     }
     String::new()
 }
@@ -350,20 +908,103 @@ fn _snapshot(my_perl: &Perl) {
     timing("INIT", t0);
 }
 
-/// Called from this module's END block, the last to run. Returns an
-/// error message, or "".
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+/// Take in what LibPerlRs::Cover::Deparse::describe returned.
+fn take_described(st: &mut State, text: &str) {
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let addr = |i: usize| f.get(i).and_then(|s| s.parse::<usize>().ok());
+        let what = match (f[0], f.len()) {
+            ("r", 2) => {
+                if let Some(root) = addr(1) {
+                    st.described.insert(root);
+                }
+                continue;
+            }
+            ("b", 4) => What::Branch { text: f[3].to_string() },
+            ("c", 6) => What::Cond { op: f[3].to_string(), left: f[4].to_string(), right: f[5].to_string() },
+            _ => continue,
+        };
+        let (Some(op), Some(cop)) = (addr(1), addr(2)) else { continue };
+        let seq = st.pool.len();
+        st.pool.entry(op).or_insert(Described { seq, cop, what });
+    }
+}
+
+/// Called from this module's END block, the last to run, and before
+/// an exec. Returns "" when the database is written; "?" and a list
+/// of subs when the database has no description of their branches
+/// and conditions yet — call again with what
+/// LibPerlRs::Cover::Deparse::describe makes of the list; anything
+/// else is an error message.
 #[xs_sub]
-fn _report(my_perl: &Perl) -> String {
+fn _report(my_perl: &Perl, described: &str) -> String {
     let Some(st) = (unsafe { ST.as_mut() }) else { return String::new() };
-    if std::mem::replace(&mut st.done, true) {
+    if st.done {
         return String::new();
     }
     let t0 = now();
+    take_described(st, described);
+    finalise_conditions(st);
+    if st.timed && st.last_stmt != 0 {
+        // The last statement the program ran: no other follows it.
+        st.time.slot(st.last_stmt)[0] += st.last_time.elapsed().as_nanos() as u64;
+        st.last_stmt = 0;
+    }
     let result = Report::new(my_perl, st).run();
     timing("END", t0);
     match result {
-        Ok(()) => String::new(),
+        Ok(needs) if needs.is_empty() => {
+            st.done = true;
+            String::new()
+        }
+        Ok(needs) => {
+            let mut out = String::from("?");
+            let mut seen = HashSet::new();
+            for code in needs {
+                let root = code.root.as_ptr() as usize;
+                if seen.insert(root) {
+                    out.push_str(&format!("\n{}\t{}\t{}", if code.main { "m" } else { "s" }, root, code.cv));
+                }
+            }
+            out
+        }
         Err(e) => e,
+    }
+}
+
+/// Stop counting (`on`) or go on. What LibPerlRs::Cover::Deparse
+/// loads and runs at the end of the process is not the program's
+/// doing: an `@INC` hook of the program's, say, must not be seen
+/// called for it.
+#[xs_sub]
+fn _pause(_my_perl: &Perl, on: IV) {
+    unsafe {
+        if on != 0 {
+            if ST.is_some() {
+                PAUSED = ST.take();
+            }
+        } else if PAUSED.is_some() {
+            ST = PAUSED.take();
+        }
     }
 }
 
@@ -379,8 +1020,98 @@ struct Unit {
     /// Call count, when the unit is listed under the subroutine
     /// criterion.
     sub: Option<u64>,
-    /// (line, count) of each statement, in op tree order.
-    stmts: Vec<(u32, u64)>,
+    /// (line, count, nanoseconds) of each statement, in op tree order.
+    stmts: Vec<(u32, u64, u64)>,
+    code: Code,
+    /// The branches and conditions of this unit as just described by
+    /// B::Deparse; empty when nobody asked.
+    fresh: Vec<Dec>,
+}
+
+/// The code a unit was made from.
+#[derive(Clone, Copy)]
+struct Code {
+    root: Op,
+    cv: usize,
+    main: bool,
+    /// There are ops in it that can be a branch or a condition.
+    wants: bool,
+    /// B::Deparse has been over it in this process.
+    described: bool,
+}
+
+/// One branch or condition of a unit, as the structure records it.
+#[derive(Clone)]
+struct Dec {
+    /// Which op: its position in `Op::walk` from the unit's root, and
+    /// its type as a check.
+    idx: usize,
+    optype: u32,
+    line: u32,
+    /// Texts still escaped as LibPerlRs::Cover::Deparse wrote them.
+    what: What,
+    /// For a condition, Devel::Cover's name for its shape: "or_3".
+    ty: String,
+}
+
+/// Devel::Cover's `$Const_right`: second operands whose value says
+/// nothing, so that the condition has two outcomes instead of three.
+fn const_right(op: Op) -> bool {
+    let Some(mut right) = op.first().and_then(|f| f.sibling()) else { return false };
+    if right.opcode() == Some(opcode::OP_SASSIGN)
+        && let Some(f) = right.first()
+    {
+        right = f;
+    }
+    matches!(
+        right.name(),
+        Some(
+            "const" | "srefgen" | "refgen" | "gelem" | "die" | "undef" | "bless" | "anonlist"
+                | "anonhash" | "emptyavhv" | "scalar" | "return" | "last" | "next" | "redo" | "goto"
+        )
+    )
+}
+
+/// The counts Devel::Cover reports for a condition, from its
+/// conditional array (add_condition_cover).
+fn cond_counts(op: Op, c: [u64; 6]) -> (&'static str, Vec<u64>) {
+    match op.op_type_raw() {
+        XOR => ("xor", vec![c[3], c[2], c[4], c[1]]),
+        t => {
+            let name = if matches!(t, AND | ANDASSIGN) { "and" } else { "or" };
+            if c[5] != 0 || const_right(op) {
+                (name, vec![c[3], c[1] + c[2]])
+            } else if name == "or" {
+                (name, vec![c[3], c[2], c[1]])
+            } else {
+                (name, vec![c[3], c[1], c[2]])
+            }
+        }
+    }
+}
+
+/// This run's counts for one branch or condition. `op` is None when
+/// the op tree is not the one the structure was made from.
+fn dec_counts(st: &State, dec: &Dec, op: Option<Op>) -> Vec<u64> {
+    match (&dec.what, op) {
+        (What::Branch { .. }, None) => vec![0, 0],
+        (What::Branch { .. }, Some(op)) => {
+            let addr = op.as_ptr() as usize;
+            if dec.optype == COND_EXPR {
+                st.branch.vals(addr).to_vec()
+            } else {
+                // `if` without else, `unless`, `X if Y`: a logop.
+                // True when the block ran, false when it was skipped.
+                let c = st.cond.vals(addr);
+                vec![c[1] + c[2], c[3]]
+            }
+        }
+        (What::Cond { .. }, None) => {
+            let n = dec.ty.rsplit('_').next().and_then(|n| n.parse().ok()).unwrap_or(3);
+            vec![0; n]
+        }
+        (What::Cond { .. }, Some(op)) => cond_counts(op, st.cond.vals(op.as_ptr() as usize)).1,
+    }
 }
 
 struct FileEntry {
@@ -527,6 +1258,7 @@ impl<'a> Report<'a> {
         if contains(&norm, b"/Devel/Cover.")
             || contains(&norm, b"/Devel/Cover/")
             || contains(&norm, b"LibPerlRs/Cover.pm")
+            || contains(&norm, b"LibPerlRs/Cover/")
         {
             return None;
         }
@@ -560,7 +1292,7 @@ impl<'a> Report<'a> {
 
     /// The statements of one op tree, in tree order, as Devel::Cover
     /// 1.52 picks them.
-    fn statements(&mut self, root: Op) -> Vec<(usize, u32, u64)> {
+    fn statements(&mut self, root: Op) -> Vec<(usize, u32, u64, u64)> {
         let mut found = Vec::new();
         // nextstates in front of elsif conditions
         let mut not_statements: Vec<*mut OP> = Vec::new();
@@ -576,9 +1308,10 @@ impl<'a> Report<'a> {
                     && !not_statements.contains(&op.as_ptr())
                 {
                     if let Some((file, line)) = self.locate(cop) {
-                        let count =
-                            if removed { 0 } else { self.st.table.get(op.as_ptr() as usize) };
-                        found.push((file, line, count));
+                        let addr = op.as_ptr() as usize;
+                        let count = if removed { 0 } else { self.st.table.get(addr) };
+                        let nanos = if self.st.timed { self.st.time.get(addr) } else { 0 };
+                        found.push((file, line, count, nanos));
                     }
                 }
             }
@@ -619,12 +1352,61 @@ impl<'a> Report<'a> {
         name.replace(['\t', '\n'], " ")
     }
 
-    fn add_units(&mut self, home: Option<(usize, u32, String, Option<u64>)>, stmts: Vec<(usize, u32, u64)>) {
-        let mut per_file: Vec<(usize, Vec<(u32, u64)>)> = Vec::new();
-        for (file, line, count) in stmts {
+    /// What B::Deparse said about the ops under `root`, with the file
+    /// each is reported in.
+    fn fresh(&mut self, root: Op) -> Vec<(usize, Dec)> {
+        let st = self.st;
+        let mut found: Vec<(usize, usize, Dec)> = Vec::new();
+        for (idx, op) in root.walk().enumerate() {
+            let Some(d) = st.pool.get(&(op.as_ptr() as usize)) else { continue };
+            let Some(cop) = Op::from_raw(d.cop as *const OP).and_then(|o| o.as_cop(self.perl)) else {
+                continue;
+            };
+            let Some((file, line)) = self.locate(cop) else { continue };
+            let ty = match d.what {
+                What::Branch { .. } => String::new(),
+                What::Cond { .. } => {
+                    let (name, counts) = cond_counts(op, st.cond.vals(op.as_ptr() as usize));
+                    format!("{name}_{}", counts.len())
+                }
+            };
+            found.push((
+                d.seq,
+                file,
+                Dec { idx, optype: op.op_type_raw(), line, what: d.what.clone(), ty },
+            ));
+        }
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|(_, file, dec)| (file, dec)).collect()
+    }
+
+    fn add_units(
+        &mut self,
+        home: Option<(usize, u32, String, Option<u64>)>,
+        stmts: Vec<(usize, u32, u64, u64)>,
+        cv: Cv,
+        root: Op,
+        main: bool,
+    ) {
+        let st = self.st;
+        let wants = st.decisions
+            && root.walk().any(|op| {
+                let t = op.op_type_raw();
+                t == COND_EXPR || is_logop(t)
+            });
+        let code = Code {
+            root,
+            cv: cv.as_ptr() as usize,
+            main,
+            wants,
+            described: st.described.contains(&(root.as_ptr() as usize)),
+        };
+        let mut fresh = if wants && !st.pool.is_empty() { self.fresh(root) } else { Vec::new() };
+        let mut per_file: Vec<(usize, Vec<(u32, u64, u64)>)> = Vec::new();
+        for (file, line, count, nanos) in stmts {
             match per_file.iter_mut().find(|(f, _)| *f == file) {
-                Some((_, v)) => v.push((line, count)),
-                None => per_file.push((file, vec![(line, count)])),
+                Some((_, v)) => v.push((line, count, nanos)),
+                None => per_file.push((file, vec![(line, count, nanos)])),
             }
         }
         let (home_file, line, name, sub) = match home {
@@ -637,14 +1419,17 @@ impl<'a> Report<'a> {
             per_file.push((f, Vec::new())); // a sub without statements is still a sub
         }
         for (file, stmts) in per_file {
+            let mine;
+            (mine, fresh) = fresh.into_iter().partition(|(f, _)| *f == file);
+            let fresh = mine.into_iter().map(|(_, dec)| dec).collect();
             let unit = if Some(file) == home_file {
-                Unit { line, name: name.clone(), sub, stmts }
+                Unit { line, name: name.clone(), sub, stmts, code, fresh }
             } else {
                 // statements that a "#line" directive puts in another file
                 let from = home_file.map_or(String::new(), |f| {
                     String::from_utf8_lossy(&self.files[f].norm).into_owned()
                 });
-                Unit { line, name: format!("{name} <{from}>"), sub: None, stmts }
+                Unit { line, name: format!("{name} <{from}>"), sub: None, stmts, code, fresh }
             };
             self.files[file].units.push(unit);
         }
@@ -688,7 +1473,7 @@ impl<'a> Report<'a> {
             }
             if node.origin == CvOrigin::Main {
                 let stmts = self.statements(root);
-                self.add_units(None, stmts);
+                self.add_units(None, stmts, node.cv, root, true);
                 continue;
             }
             let listed = node.depth == 0
@@ -706,17 +1491,20 @@ impl<'a> Report<'a> {
             // No statement to locate the sub by: report what is
             // inside, without a subroutine entry.
             let stmts = self.statements(root);
-            self.add_units(None, stmts);
+            self.add_units(None, stmts, cv, root, false);
             return;
         };
         let Some((file, line)) = self.locate(cop) else { return };
         let name = self.sub_name(cv);
         let sub = listed.then(|| self.st.table.get(start.as_ptr() as usize));
         let stmts = self.statements(root);
-        self.add_units(Some((file, line, name, sub)), stmts);
+        self.add_units(Some((file, line, name, sub)), stmts, cv, root, false);
     }
 
-    fn run(mut self) -> Result<(), String> {
+    /// Returns the code whose branches and conditions have to be
+    /// described before the database can be written; none when it
+    /// was written.
+    fn run(mut self) -> Result<Vec<Code>, String> {
         let perl = self.perl;
 
         // Named subs, in an order that does not depend on hash order.
@@ -769,7 +1557,7 @@ impl<'a> Report<'a> {
         self.write()
     }
 
-    fn write(self) -> Result<(), String> {
+    fn write(self) -> Result<Vec<Code>, String> {
         let st = self.st;
         let structure_dir = st.db.join("structure");
         fs::create_dir_all(&structure_dir)
@@ -778,42 +1566,62 @@ impl<'a> Report<'a> {
         let mut counts = Vec::new();
         let mut digests = Vec::new();
         let mut vecs = Vec::new();
+        let mut needs = Vec::new();
         // Devel::Cover takes a file's digest when it meets its first
         // statement: a file without statements is not reported.
         for file in self.files.iter().filter(|f| f.units.iter().any(|u| !u.stmts.is_empty())) {
             let Ok(content) = fs::read(&file.abs) else { continue };
             let digest = out::md5_hex(&content);
-            let (statement, subroutine) = layout(st, &structure_dir, &digest, file)?;
+            let Some(Counts { statement, subroutine, branch, condition, time }) =
+                layout(st, &structure_dir, &digest, file, &mut needs)?
+            else {
+                continue;
+            };
 
             let mut count = Vec::new();
             let mut vec = Vec::new();
+            for (name, c) in [("branch", &branch), ("condition", &condition)] {
+                if c.is_empty() {
+                    continue;
+                }
+                count.push((name.as_bytes().to_vec(), V::Arr(c.iter().map(|x| V::ints(x.iter().copied())).collect())));
+                let flat: Vec<u64> = c.iter().flatten().copied().collect();
+                vec.push((name.as_bytes().to_vec(), bit_vec(&flat)));
+            }
             for (name, c) in [("statement", &statement), ("subroutine", &subroutine)] {
                 if c.is_empty() {
                     continue;
                 }
                 count.push((name.as_bytes().to_vec(), V::ints(c.iter().copied())));
-                let mut bits = vec![0u8; c.len().div_ceil(8)];
-                for (i, &n) in c.iter().enumerate() {
-                    if n > 0 {
-                        bits[i / 8] |= 1 << (i % 8);
-                    }
-                }
-                vec.push((
-                    name.as_bytes().to_vec(),
-                    map([("size", V::Int(c.len() as u64)), ("vec", V::Str(bits))]),
-                ));
+                vec.push((name.as_bytes().to_vec(), bit_vec(c)));
+            }
+            if st.timed {
+                // Microseconds; nothing for a statement that took none.
+                let micros = time.iter().map(|&n| if n == 0 { V::Null } else { V::Int(n / 1000) });
+                count.push((b"time".to_vec(), V::Arr(micros.collect())));
             }
             counts.push((file.norm.clone(), V::Map(count)));
             vecs.push((file.norm.clone(), V::Map(vec)));
             digests.push((file.norm.clone(), V::str(&digest)));
         }
 
+        if !needs.is_empty() {
+            return Ok(needs);
+        }
+
+        let mut collected = vec![V::str("statement"), V::str("subroutine")];
+        if st.decisions {
+            collected.splice(0..0, [V::str("branch"), V::str("condition")]);
+        }
+        if st.timed {
+            collected.push(V::str("time"));
+        }
         let finish = now();
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let id = format!("{}.{}.{:05}", finish as u64, std::process::id(), nanos % 65536);
         let body = map([
             ("OS", V::str(&st.os)),
-            ("collected", V::Arr(vec![V::str("statement"), V::str("subroutine")])),
+            ("collected", V::Arr(collected)),
             ("count", V::Map(counts)),
             ("digests", V::Map(digests)),
             ("dir", V::str(st.dir.as_os_str().as_bytes())),
@@ -829,8 +1637,20 @@ impl<'a> Report<'a> {
         let run_dir = st.db.join("runs").join(&id);
         fs::create_dir_all(&run_dir).map_err(|e| format!("can't mkdir {}: {e}", run_dir.display()))?;
         let path = run_dir.join(DB_FILE);
-        fs::write(&path, encode(st.format, &db)).map_err(|e| format!("can't write {}: {e}", path.display()))
+        fs::write(&path, encode(st.format, &db)).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+        Ok(needs)
     }
+}
+
+/// Devel::Cover's `vec` of a criterion: one bit per count.
+fn bit_vec(c: &[u64]) -> V {
+    let mut bits = vec![0u8; c.len().div_ceil(8)];
+    for (i, &n) in c.iter().enumerate() {
+        if n > 0 {
+            bits[i / 8] |= 1 << (i % 8);
+        }
+    }
+    map([("size", V::Int(c.len() as u64)), ("vec", V::Str(bits))])
 }
 
 fn encode(format: Format, v: &V) -> Vec<u8> {
@@ -860,37 +1680,95 @@ struct StoredUnit {
     name: String,
     listed: bool,
     lines: Vec<u32>,
+    decs: Vec<Dec>,
+}
+
+/// First line of a units file. A database holds either units with
+/// their branches and conditions or units without: a unit listed
+/// without them could not get them later, the positions after it
+/// being taken.
+fn units_header(decisions: bool) -> String {
+    format!("LibPerlRs::Cover units 2 {}", if decisions { "branch,condition" } else { "statement" })
 }
 
 fn parse_units(text: &str) -> Vec<StoredUnit> {
-    let mut units = Vec::new();
+    let mut units: Vec<StoredUnit> = Vec::new();
     for l in text.lines() {
-        let mut f = l.splitn(5, '\t');
-        if f.next() != Some("u") {
-            continue;
+        let f: Vec<&str> = l.split('\t').collect();
+        let num = |i: usize| f.get(i).and_then(|s| s.parse::<u32>().ok());
+        match (f[0], f.len()) {
+            ("u", n) if n >= 5 => units.push(StoredUnit {
+                line: num(1).unwrap_or(0),
+                listed: f[2] == "1",
+                lines: f[3].split(',').filter_map(|n| n.parse().ok()).collect(),
+                // The name is the rest of the line.
+                name: f[4..].join("\t"),
+                decs: Vec::new(),
+            }),
+            ("b", 5) | ("c", 8) => {
+                let (Some(unit), Some(idx), Some(optype), Some(line)) =
+                    (units.last_mut(), num(1), num(2), num(3))
+                else {
+                    continue;
+                };
+                let (what, ty) = if f[0] == "b" {
+                    (What::Branch { text: f[4].to_string() }, String::new())
+                } else {
+                    (
+                        What::Cond { op: f[5].to_string(), left: f[6].to_string(), right: f[7].to_string() },
+                        f[4].to_string(),
+                    )
+                };
+                unit.decs.push(Dec { idx: idx as usize, optype, line, what, ty });
+            }
+            _ => {}
         }
-        let (Some(line), Some(listed), Some(lines), Some(name)) = (f.next(), f.next(), f.next(), f.next())
-        else {
-            continue;
-        };
-        units.push(StoredUnit {
-            line: line.parse().unwrap_or(0),
-            name: name.to_string(),
-            listed: listed == "1",
-            lines: lines.split(',').filter_map(|n| n.parse().ok()).collect(),
-        });
     }
     units
 }
 
-/// Place the units of `file` and return its (statement, subroutine)
-/// count arrays.
+fn units_text(units: &[StoredUnit], decisions: bool) -> String {
+    let mut text = units_header(decisions) + "\n";
+    for u in units {
+        let lines: Vec<String> = u.lines.iter().map(|l| l.to_string()).collect();
+        text.push_str(&format!("u\t{}\t{}\t{}\t{}\n", u.line, u.listed as u8, lines.join(","), u.name));
+        for d in &u.decs {
+            match &d.what {
+                What::Branch { text: t } => {
+                    text.push_str(&format!("b\t{}\t{}\t{}\t{}\n", d.idx, d.optype, d.line, t))
+                }
+                What::Cond { op, left, right } => text.push_str(&format!(
+                    "c\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    d.idx, d.optype, d.line, d.ty, op, left, right
+                )),
+            }
+        }
+    }
+    text
+}
+
+/// The count arrays of one file, one entry per entry of its structure.
+struct Counts {
+    statement: Vec<u64>,
+    subroutine: Vec<u64>,
+    branch: Vec<Vec<u64>>,
+    condition: Vec<Vec<u64>>,
+    /// Nanoseconds, by statement.
+    time: Vec<u64>,
+}
+
+/// Place the units of `file` and return its count arrays.
+///
+/// Returns None, with the code in question added to `needs`, when a
+/// unit is new to the database and its branches and conditions have
+/// not been described: nothing is written then.
 fn layout(
     st: &State,
     structure_dir: &Path,
     digest: &str,
     file: &FileEntry,
-) -> Result<(Vec<u64>, Vec<u64>), String> {
+    needs: &mut Vec<Code>,
+) -> Result<Option<Counts>, String> {
     let side_path = structure_dir.join(format!("{digest}.units"));
     let err = |e: std::io::Error| format!("{}: {e}", side_path.display());
     let mut side =
@@ -898,6 +1776,13 @@ fn layout(
     side.lock().map_err(err)?;
     let mut text = String::new();
     side.read_to_string(&mut text).map_err(err)?;
+    if !text.is_empty() && text.lines().next() != Some(units_header(st.decisions).as_str()) {
+        return Err(format!(
+            "{} was written with other -coverage criteria, or by another version of LibPerlRs::Cover: \
+             delete the coverage database",
+            side_path.display()
+        ));
+    }
     let mut stored = parse_units(&text);
     let known = stored.len();
 
@@ -909,6 +1794,7 @@ fn layout(
     let mut claimed = vec![false; known];
     let mut placed: Vec<usize> = Vec::with_capacity(file.units.len());
     let mut added: Vec<StoredUnit> = Vec::new();
+    let mut undescribed = false;
     for unit in &file.units {
         let same = |s: &StoredUnit| {
             s.listed == unit.sub.is_some()
@@ -924,55 +1810,105 @@ fn layout(
                 placed.push(i);
             }
             None => {
+                if unit.code.wants && !unit.code.described {
+                    needs.push(unit.code);
+                    undescribed = true;
+                }
                 placed.push(known + added.len());
                 added.push(StoredUnit {
                     line: unit.line,
                     name: unit.name.clone(),
                     listed: unit.sub.is_some(),
                     lines: unit.stmts.iter().map(|s| s.0).collect(),
+                    decs: unit.fresh.clone(),
                 });
             }
         }
     }
     drop(by_key);
+    if undescribed {
+        return Ok(None);
+    }
     let changed = !added.is_empty();
     stored.extend(added);
 
+    let is_branch = |d: &Dec| matches!(d.what, What::Branch { .. });
     let mut stmt_start = Vec::with_capacity(stored.len());
     let mut sub_index = Vec::with_capacity(stored.len());
+    let mut branch_start = Vec::with_capacity(stored.len());
+    let mut cond_start = Vec::with_capacity(stored.len());
     let (mut n_stmt, mut n_sub) = (0usize, 0usize);
+    let mut branch: Vec<Vec<u64>> = Vec::new();
+    let mut condition: Vec<Vec<u64>> = Vec::new();
     for u in &stored {
         stmt_start.push(n_stmt);
         sub_index.push(n_sub);
+        branch_start.push(branch.len());
+        cond_start.push(condition.len());
         n_stmt += u.lines.len();
         n_sub += u.listed as usize;
+        for d in &u.decs {
+            let zero = dec_counts(st, d, None);
+            if is_branch(d) { branch.push(zero) } else { condition.push(zero) }
+        }
     }
 
     let mut statement = vec![0u64; n_stmt];
+    let mut time = vec![0u64; n_stmt];
     let mut subroutine = vec![0u64; n_sub];
     for (unit, &i) in file.units.iter().zip(&placed) {
         for (k, s) in unit.stmts.iter().enumerate() {
             statement[stmt_start[i] + k] += s.1;
+            time[stmt_start[i] + k] += s.2;
         }
         if let Some(calls) = unit.sub {
             subroutine[sub_index[i]] += calls;
+        }
+        let decs = &stored[i].decs;
+        if decs.is_empty() {
+            continue;
+        }
+        let ops: Vec<Op> = unit.code.root.walk().collect();
+        let (mut b, mut c) = (branch_start[i], cond_start[i]);
+        for d in decs {
+            let op = ops.get(d.idx).copied().filter(|op| op.op_type_raw() == d.optype);
+            let slot = if is_branch(d) {
+                b += 1;
+                &mut branch[b - 1]
+            } else {
+                c += 1;
+                &mut condition[c - 1]
+            };
+            if op.is_none() {
+                continue;
+            }
+            // Devel::Cover counts a condition run in void context as
+            // one with two outcomes: the length can differ by run.
+            let counts = dec_counts(st, d, op);
+            if slot.iter().all(|&n| n == 0) && slot.len() != counts.len() {
+                *slot = counts;
+            } else {
+                for (k, n) in counts.into_iter().enumerate() {
+                    if k < slot.len() {
+                        slot[k] += n;
+                    }
+                }
+            }
         }
     }
 
     if changed {
         // The structure file first: a process that finds the units
         // listed must find the structure too.
-        let mut starts: Vec<(Vec<u8>, V)> = Vec::new();
-        starts.push((
-            b"-1".to_vec(),
-            map([(
-                "__COVER__",
-                V::Arr(vec![map([
-                    ("statement", V::Int(n_stmt as u64)),
-                    ("subroutine", V::Int(n_sub as u64)),
-                ])]),
-            )]),
-        ));
+        let mut totals = vec![("statement", V::Int(n_stmt as u64)), ("subroutine", V::Int(n_sub as u64))];
+        if !branch.is_empty() {
+            totals.push(("branch", V::Int(branch.len() as u64)));
+        }
+        if !condition.is_empty() {
+            totals.push(("condition", V::Int(condition.len() as u64)));
+        }
+        let totals = V::Map(totals.into_iter().map(|(k, v)| (k.as_bytes().to_vec(), v)).collect());
+        let starts = vec![(b"-1".to_vec(), map([("__COVER__", V::Arr(vec![totals]))]))];
         let mut entries = vec![
             ("digest", V::str(digest)),
             ("file", V::Str(file.norm.clone())),
@@ -996,25 +1932,42 @@ fn layout(
                 ),
             ));
         }
+        let (mut branches, mut conditions) = (Vec::new(), Vec::new());
+        for d in stored.iter().flat_map(|u| &u.decs) {
+            match &d.what {
+                What::Branch { text } => branches
+                    .push(V::Arr(vec![V::Int(d.line as u64), map([("text", V::str(unescape(text)))])])),
+                What::Cond { op, left, right } => conditions.push(V::Arr(vec![
+                    V::Int(d.line as u64),
+                    map([
+                        ("left", V::str(unescape(left))),
+                        ("op", V::str(unescape(op))),
+                        ("right", V::str(unescape(right))),
+                        ("type", V::str(&d.ty)),
+                    ]),
+                ])),
+            }
+        }
+        if !branches.is_empty() {
+            entries.push(("branch", V::Arr(branches)));
+        }
+        if !conditions.is_empty() {
+            entries.push(("condition", V::Arr(conditions)));
+        }
         let structure = V::Map(entries.into_iter().map(|(k, v)| (k.as_bytes().to_vec(), v)).collect());
         let tmp = structure_dir.join(format!(".{digest}.{}", std::process::id()));
         let dst = structure_dir.join(digest);
         fs::write(&tmp, encode(st.format, &structure)).map_err(|e| format!("{}: {e}", tmp.display()))?;
         fs::rename(&tmp, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
 
-        let mut text = String::from("LibPerlRs::Cover units 1\n");
-        for u in &stored {
-            let lines: Vec<String> = u.lines.iter().map(|l| l.to_string()).collect();
-            text.push_str(&format!("u\t{}\t{}\t{}\t{}\n", u.line, u.listed as u8, lines.join(","), u.name));
-        }
         side.set_len(0).map_err(err)?;
         side.seek(SeekFrom::Start(0)).map_err(err)?;
-        side.write_all(text.as_bytes()).map_err(err)?;
+        side.write_all(units_text(&stored, st.decisions).as_bytes()).map_err(err)?;
     }
-    Ok((statement, subroutine))
+    Ok(Some(Counts { statement, subroutine, branch, condition, time }))
 }
 
 xs_boot! {
     package = "LibPerlRs::Cover";
-    subs = [_start, _snapshot, _report];
+    subs = [_start, _snapshot, _report, _pause];
 }

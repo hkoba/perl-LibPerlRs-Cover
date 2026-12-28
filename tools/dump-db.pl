@@ -23,8 +23,16 @@ for my $file (sort $cover->items) {
         my $c = $f->criterion($criterion);
         for my $line (sort { $a <=> $b } $c->items) {
             my @v = map {
-                my @x = ($_->covered);
-                push @x, $_->name if $_->can("name") && $criterion eq "subroutine";
+                my @x;
+                if ($criterion eq "branch" || $criterion eq "condition") {
+                    # every outcome, and what the report will print
+                    @x = (join(",", map $_ // 0, @{ $_->[0] }), $_->text);
+                    push @x, $_->type if $criterion eq "condition";
+                    tr/\t\n/  / for @x;
+                } else {
+                    @x = ($_->covered);
+                    push @x, $_->name if $_->can("name") && $criterion eq "subroutine";
+                }
                 join ":", @x;
             } @{ $c->location($line) };
             print join("\t", $file, $criterion, $line, sort @v), "\n";

@@ -36,17 +36,21 @@ my ($a, $b);
 my $c;
 if ($o) { $c = 1 }
 elsif ($a) { $c = 2 }
+my $d = $a || $c;
+$d = $a && $c for 1 .. 2;
 EOF
 
 my @inc = map { ("-I", $_) } grep !ref, @INC;
+my $Db  = "cover_db";
 sub run_once {
+    my $options = join ",", "-db", $Db, @_;
     local $ENV{DEVEL_COVER_DB_FORMAT} = "JSON";
     local $ENV{HARNESS_PERL_SWITCHES};
     local $ENV{PERL5OPT};
     my $pid = fork // die "fork: $!";
     unless ($pid) {
         chdir $dir or die "chdir: $!";
-        exec $^X, @inc, "-MLibPerlRs::Cover=-db,cover_db", "main.pl";
+        exec $^X, @inc, "-MLibPerlRs::Cover=$options", "main.pl";
         die "exec: $!";
     }
     waitpid $pid, 0;
@@ -64,24 +68,32 @@ sub slurp_json {
 sub by_line {
     my ($run, $file) = @_;
     my $digest    = $run->{digests}{$file} or return {};
-    my $structure = slurp_json("$dir/cover_db/structure/$digest");
+    my $structure = slurp_json("$dir/$Db/structure/$digest");
     is $structure->{file}, $file, "structure of $file";
     my %r;
     my $s = $run->{count}{$file}{statement};
     push @{ $r{statement}{ $structure->{statement}[$_] } }, $s->[$_] for 0 .. $#$s;
     my $c = $run->{count}{$file}{subroutine} || [];
     $r{subroutine}{ $structure->{subroutine}[$_][1] } = $c->[$_] for 0 .. $#$c;
+    my $b = $run->{count}{$file}{branch} || [];
+    $r{branch}{ join ":", $structure->{branch}[$_][0], $structure->{branch}[$_][1]{text} } = $b->[$_]
+        for 0 .. $#$b;
+    my $k = $run->{count}{$file}{condition} || [];
+    for (0 .. $#$k) {
+        my ($line, $s) = @{ $structure->{condition}[$_] };
+        $r{condition}{"$line:$s->{left} $s->{op} $s->{right} ($s->{type})"} = $k->[$_];
+    }
     \%r;
 }
 
 sub runs {
-    my @files = sort glob "$dir/cover_db/runs/*/cover.14";
+    my @files = sort glob "$dir/$Db/runs/*/cover.14";
     map { values %{ slurp_json($_)->{runs} } } @files;
 }
 
 run_once();
 my ($run) = runs();
-is_deeply $run->{collected}, [qw(statement subroutine)], "collected";
+is_deeply $run->{collected}, [qw(branch condition statement subroutine)], "collected";
 
 my $foo = by_line($run, "Foo.pm");
 is_deeply $foo->{statement},
@@ -97,8 +109,19 @@ is_deeply $main->{statement},
         5 => [1], 6 => [1],               # run by one padrange op
         7 => [1, 1],
         8 => [0],                         # the elsif condition is no statement
+        9 => [1], 10 => [1],
     },
     "statements of main.pl";
+# Worded by B::Deparse, as Devel::Cover has them.
+is_deeply $main->{branch},
+    { '7:if ($o) { }' => [1, 0], '7:elsif ($a) { }' => [0, 0] },
+    "branches of main.pl";
+# [left decided it, right true, right false] for ||; for &&, left
+# decided it, right false, right true.
+is_deeply $main->{condition},
+    { '9:$a || $c (or_3)' => [0, 1, 0], '10:$a && $c (and_3)' => [2, 0, 0] },
+    "conditions of main.pl";
+ok !exists $foo->{branch} && !exists $foo->{condition}, "nothing to decide in Foo.pm";
 
 # A second process finds its statements where the first one put them.
 run_once();
@@ -106,5 +129,25 @@ my @runs = runs();
 is scalar @runs, 2, "two runs";
 is_deeply [map by_line($_, "Foo.pm")->{statement}, @runs],
     [($foo->{statement}) x 2], "both runs agree on Foo.pm";
+# ... and its branches and conditions, without asking B::Deparse again.
+is_deeply [map by_line($_, "main.pl"), @runs], [($main) x 2], "both runs agree on main.pl";
+
+# Statements and subs only: the same numbers, nothing else.
+$Db = "plain_db";
+run_once(qw(-coverage statement subroutine));
+($run) = runs();
+is_deeply $run->{collected}, [qw(statement subroutine)], "collected, when asked for less";
+my $plain = by_line($run, "main.pl");
+is_deeply [sort keys %$plain], [qw(statement subroutine)], "... and reported";
+is_deeply $plain->{statement}, $main->{statement}, "... with the same statements";
+
+# Time: microseconds by statement.
+$Db = "timed_db";
+run_once(qw(-coverage all));
+($run) = runs();
+is_deeply $run->{collected}, [qw(branch condition statement subroutine time)], "collected, with time";
+my $time = $run->{count}{"main.pl"}{time};
+is scalar @$time, scalar @{ $run->{count}{"main.pl"}{statement} }, "a time for every statement";
+ok !grep(defined && !/^\d+$/, @$time), "... each a number of microseconds or nothing";
 
 done_testing;
