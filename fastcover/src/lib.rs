@@ -443,9 +443,11 @@ unsafe fn op_type(op: *const OP) -> u32 {
     unsafe { Op::from_raw_unchecked(op).op_type_raw() }
 }
 
+/// `op_other` of an op the caller knows to be a LOGOP: every hook
+/// here runs on one, by the op type it was installed for.
 #[inline]
-unsafe fn op_other(perl: &Perl, op: *const OP) -> *mut OP {
-    unsafe { ptr(Op::from_raw_unchecked(op).other(perl)) }
+unsafe fn op_other(op: *const OP) -> *mut OP {
+    unsafe { ptr(Op::from_raw_unchecked(op).other_unchecked()) }
 }
 
 #[inline]
@@ -483,17 +485,7 @@ unsafe fn truth_once(perl: &Perl, depth: usize) -> bool {
     let truth = sv.is_true(perl);
     if asks {
         let plain: Sv = perl.bool_sv(truth);
-        unsafe {
-            if depth == 0 {
-                perl.set_stack_top(plain);
-            } else {
-                // libperl-rs has a setter for the top only. The value
-                // put here is immortal and the one replaced stays
-                // owned by whoever pushed it (no reference-counted
-                // stack on the perls this is built for).
-                *libperl_sys::PL_stack_sp!(perl.as_ptr()).sub(depth) = plain.as_ptr();
-            }
-        }
+        unsafe { perl.set_stack_peek(depth, plain) };
     }
     truth
 }
@@ -517,7 +509,7 @@ unsafe fn default_ppaddr(op: *const OP) -> PpAddr {
 /// For `if ($a || $b)` and `unless ($a && $b)` the peephole optimiser
 /// lets the inner logop jump past the outer one. Finds the op that
 /// was jumped over, if any (Devel::Cover's find_skipped_conditional).
-unsafe fn find_skipped(perl: &Perl, o: *mut OP) -> Option<*mut OP> {
+unsafe fn find_skipped(o: *mut OP) -> Option<*mut OP> {
     unsafe {
         let t = op_type(o);
         if t != OR && t != AND {
@@ -541,7 +533,7 @@ unsafe fn find_skipped(perl: &Perl, o: *mut OP) -> Option<*mut OP> {
         if Op::from_raw_unchecked(next).want() != Some(Want::Void) {
             return None;
         }
-        let other = op_other(perl, next);
+        let other = op_other(next);
         if other.is_null() || op_next(o).is_null() || other != op_next(o) {
             return None;
         }
@@ -554,7 +546,7 @@ fn rs_cond_expr(perl: &Perl) -> *mut OP {
     unsafe {
         let op = perl.current_op().unwrap_unchecked().as_ptr();
         let chained = take_chained(op);
-        let other = op_other(perl, op);
+        let other = op_other(op);
         // Both arms empty: the path says nothing, look at the value.
         let before = (other == op_next(op)).then(|| truth_once(perl, 0));
         let next = COND.call_original(perl);
@@ -580,7 +572,7 @@ unsafe fn cover_logop(perl: &Perl, hook: &PpHook) -> *mut OP {
         {
             // `and` goes on to its second operand when the first is
             // true, `or` when it is false.
-            let truth = (next == op_other(perl, raw)) == (op_type(raw) == AND);
+            let truth = (next == op_other(raw)) == (op_type(raw) == AND);
             resolve(&mut st.cond, &conds, if truth { 2 } else { 1 }, false);
         }
         next
@@ -601,7 +593,7 @@ unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
         let by_defined = t == DOR || t == DORASSIGN;
         let void = !matches!(t, ANDASSIGN | ORASSIGN | DORASSIGN)
             && perl.gimme() == Want::Void;
-        let other = if xor { std::ptr::null_mut() } else { op_other(perl, raw) };
+        let other = if xor { std::ptr::null_mut() } else { op_other(raw) };
         let after = op_next(raw);
         // xor does not branch, and a logop whose two ways out are the
         // same op tells nothing by where it goes.
@@ -689,7 +681,7 @@ unsafe fn cover_logop_op(perl: &Perl, hook: &PpHook) -> *mut OP {
             st.cond.slot(raw as usize)[3] += 1;
             let mut skipped = raw;
             for _ in 0..256 {
-                let Some(s) = find_skipped(perl, skipped) else { break };
+                let Some(s) = find_skipped(skipped) else { break };
                 st.cond.slot(s as usize)[2] += 1;
                 skipped = s;
             }
@@ -746,7 +738,7 @@ fn rs_get_condition(perl: &Perl) -> *mut OP {
         if !by_defined
             && let Some(hook) = tests
             && entry.orig as usize == hook as usize
-            && op_other(perl, op) != op_next(op)
+            && op_other(op) != op_next(op)
             && let Some(st) = ST.as_mut()
         {
             st.chained = Some((op as usize, entry.conds));

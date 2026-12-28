@@ -50,7 +50,7 @@ Pod::Coverage も) を呼ぶため (下の「仕組み」)。2 回目以降は p
 |---|---|---|---|---|
 | `t/Plack-Request/params.t` | 76ms | 88ms | 88ms | 296ms |
 | 同、空の db から (B::Deparse を呼ぶ) | | | 177ms | |
-| `bench/hot.pl` (文 355 万回、`\|\|` 200 万回、`?:` 225 万回) | 229ms | 259ms | 399ms | 2505ms |
+| `bench/hot.pl` (文 355 万回、`\|\|` 200 万回、`?:` 225 万回) | 229ms | 259ms | 391ms | 2505ms |
 
 `bench/hot.pl` に `-coverage all` (time も取る) を付けると 500ms。
 
@@ -208,23 +208,26 @@ branch / condition で `libperl_sys` を直接使っていた箇所は、0.4.10 
 
 - op 1 つだけの pp の差し替え: `(*op).op_ppaddr` → `Op::set_ppaddr` (前の値を返す) と
   `PpHook::current` (`PL_ppaddr[type]` の現在値)。
-- `LOGOP` の `op_other`: キャストして直読み → `Op::other(&perl)` (`op_class` を呼ばなくなった)。
-- スタックの先頭: `(*my_perl).Istack_sp` → `Perl::stack_top` / `stack_peek` / `set_stack_top`。
+- `LOGOP` の `op_other`: キャストして直読み → `Op::other_unchecked()`。フックは自分が掛かった
+  op の種類を知っているので、LOGOP かどうかの判定は省ける。
+- スタック: `(*my_perl).Istack_sp` → `Perl::stack_top` / `stack_peek` / `set_stack_peek`。
 - SV の真偽と種類: `SvTRUE` / `SvOK` / `SvROK` / `SvAMAGIC` / `SvGMAGICAL` / `boolSV` →
   `Sv::is_true` / `is_ok` / `is_rok` / `has_amagic` / `is_gmagical`、`Perl::bool_sv`。
 - コンテキスト: `Perl_gimme_V` と `OPf_WANT` → `Perl::gimme()` / `Op::want()` と `Want`。
 - exec のフックから Perl 側の書き出し処理を呼ぶ: `Perl_eval_pv` → `Perl::call_pv`。
 
-置き換えて気づいた点:
+`other_unchecked` と `set_stack_peek` は hkoba/libperl-rs#49 で入った (0.4.10 の後、未リリース。
+`Cargo.toml` の `[patch.crates-io]` で master のコミットを指している)。これで `src/lib.rs` から
+`libperl_sys` の直接呼び出しは無くなり、`libperl-sys` への依存も外した。
 
-- **スタックの先頭より下の値を差し替える API が無い。** xor は両方の被演算子がスタックにあり、
-  左辺 (先頭の 1 つ下) が `bool` の overload を持つときは、その値も真偽値に差し替える必要がある。
-  `stack_peek(1)` で読めるが、書く方は `set_stack_top` だけなので、ここだけ
-  `libperl_sys::PL_stack_sp!` で直接書いている (`src/lib.rs` に残る唯一の `libperl_sys` 呼び出し)。
-- **`bench/hot.pl` で 3〜6% 遅くなった** (同じ計測で 386〜387ms → 399〜411ms)。`||` と `?:` を
-  計 425 万回実行するベンチマークで、1 回あたり 3〜6ns。`Op::other` が op の種類の表を引く分と
-  `stack_peek` の範囲検査の分と見ているが、内訳は測っていない。種類が分かっているフックの中から
-  使える、検査の無い読み出し (`unsafe fn other_unchecked` など) があれば戻せるはず。
+- xor は両方の被演算子がスタックにあり、左辺 (先頭の 1 つ下) が `bool` の overload を持つときは
+  その値も真偽値に差し替える。`set_stack_peek(1, sv)` は 5.40 以降では `rpp_replace_at_NN` を
+  通るので、参照カウント付きのスタック (`PERL_RC_STACK`) の perl でも正しい。
+- 0.4.10 の `Op::other(&perl)` と比べると、`bench/hot.pl` (`||` と `?:` を計 425 万回) は
+  中央値で 400ms → 391ms (交互に 32 回ずつ計測、範囲は 393〜415ms と 383〜406ms)。
+
+残っている点:
+
 - 「未登録の sub の一覧を返す → Perl 側で Deparse → 結果を渡して呼び直す」という往復は、
   `call_pv` で Rust から直接呼ぶ形に直せるが、まだそのままにしている。
 
