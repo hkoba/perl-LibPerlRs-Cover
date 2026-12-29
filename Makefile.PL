@@ -13,7 +13,7 @@ WriteMakefile(
     VERSION_FROM     => 'lib/LibPerlRs/Cover.pm',
     ABSTRACT         => 'Fast code coverage that writes a Devel::Cover database',
     LICENSE          => 'perl_5',
-    MIN_PERL_VERSION => '5.020',
+    MIN_PERL_VERSION => '5.032',
     CONFIGURE_REQUIRES => { 'ExtUtils::MakeMaker' => '6.64' },
     TEST_REQUIRES      => { 'Test::More' => '0.88' },
     realclean          => { FILES => 'target' },

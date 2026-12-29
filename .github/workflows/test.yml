@@ -17,7 +17,8 @@ jobs:
     name: perl ${{ matrix.perl-version }}${{ matrix.threaded && ' threaded' || '' }}${{ matrix.experimental && ' (untested)' || '' }}
     runs-on: ubuntu-24.04
     # A cell marked experimental shows where a perl that is not known
-    # to work stands, without failing the run.
+    # to work stands, without failing the run. None at the moment:
+    # 5.32, the oldest perl supported, to 5.42 all have to pass.
     continue-on-error: ${{ matrix.experimental }}
 
     strategy:
@@ -28,10 +29,9 @@ jobs:
           - { perl-version: '5.42', threaded: false, experimental: false }
           - { perl-version: '5.40', threaded: true,  experimental: false }
           - { perl-version: '5.38', threaded: true,  experimental: false }
-          # Not known to work yet: to find how far back support can go.
-          - { perl-version: '5.36', threaded: true,  experimental: true }
-          - { perl-version: '5.34', threaded: true,  experimental: true }
-          - { perl-version: '5.32', threaded: true,  experimental: true }
+          - { perl-version: '5.36', threaded: true,  experimental: false }
+          - { perl-version: '5.34', threaded: true,  experimental: false }
+          - { perl-version: '5.32', threaded: true,  experimental: false }
 
     steps:
     - uses: actions/checkout@v6
@@ -103,12 +103,11 @@ jobs:
       matrix:
         include:
           - { perl-version: '5.42', experimental: false }
-          # Never compared yet. corpus-known.txt is the list for 5.42.
-          - { perl-version: '5.40', experimental: true }
-          - { perl-version: '5.38', experimental: true }
-          - { perl-version: '5.36', experimental: true }
-          - { perl-version: '5.34', experimental: true }
-          - { perl-version: '5.32', experimental: true }
+          - { perl-version: '5.40', experimental: false }
+          - { perl-version: '5.38', experimental: false }
+          - { perl-version: '5.36', experimental: false }
+          - { perl-version: '5.34', experimental: false }
+          - { perl-version: '5.32', experimental: false }
 
     steps:
     - uses: actions/checkout@v6

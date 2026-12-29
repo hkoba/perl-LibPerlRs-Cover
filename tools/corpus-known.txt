@@ -3,6 +3,10 @@
 # subroutine, branch, condition and pod coverage on perl 5.42.
 # diff-corpus.zsh, given this file as KNOWN, fails on any other.
 #
+# The list holds for perl 5.32 to 5.40 too. There the scripts that
+# need a newer perl (class38 on 5.36, say) end with the same error
+# under both, and so agree.
+#
 #   script   why (the numbers are those of "DIFFERENCES FROM
 #            Devel::Cover" in the POD of LibPerlRs::Cover)
 

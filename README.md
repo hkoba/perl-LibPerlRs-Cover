@@ -45,9 +45,10 @@ measurements and the comparison.
 
 You need:
 
-- perl 5.38, 5.40 or 5.42, on Linux. CI builds the module and runs its tests on these three with
-  threads, and on 5.42 without threads. The comparison with Devel::Cover described above was made
-  on 5.42 with threads only. Older perls and other platforms have not been tested.
+- perl 5.32 or later, on Linux. CI builds the module and runs its tests on 5.32 to 5.42 with
+  threads and on 5.42 without threads, and on each of 5.32 to 5.42 it compares the results with
+  those of Devel::Cover 1.52 on Devel::Cover's own test scripts. The Plack measurements above
+  were made on 5.42 with threads only. Other platforms have not been tested.
   The perl must have a shared libperl (`perl -V:useshrplib` says `true`), as the perls of Linux
   distributions do. A perl built from source without `-Duseshrplib` fails at the link step.
 - A Rust toolchain (`cargo`, edition 2024) and LLVM with libclang, which libperl-rs needs for

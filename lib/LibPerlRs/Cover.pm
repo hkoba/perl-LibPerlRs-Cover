@@ -272,7 +272,7 @@ When set, the time each phase took is printed to STDERR.
 
 =head1 DIFFERENCES FROM Devel::Cover
 
-Compared with Devel::Cover 1.52, on perl 5.42.
+Compared with Devel::Cover 1.52, on perl 5.32 to 5.42.
 
 Items 1 to 3 are what 1.52 does not report and this module does (the
 development version of Devel::Cover reports them too). Items 4 and 5
@@ -366,10 +366,11 @@ leaves out the time spent in files that are not reported on.
 
 =item *
 
-Built and tested on Linux with perl 5.38, 5.40 and 5.42 with threads,
-and with perl 5.42 without threads. The comparison with Devel::Cover
-was made on perl 5.42 with threads only. Older versions of perl and
-other platforms are untested, as are programs that start threads.
+Needs perl 5.32 or later. Built and tested on Linux with perl 5.32 to
+5.42 with threads and with perl 5.42 without threads. On each of 5.32
+to 5.42 with threads the results were compared with those of
+Devel::Cover 1.52, on the test scripts of Devel::Cover. Other
+platforms are untested, as are programs that start threads.
 
 =item *
 

@@ -92,6 +92,25 @@ compared too.
   Sereal and JSON). For a small example, the text report with branch and condition is the same,
   character for character, as the one from the database of 1.52.
 
+### Other versions of perl
+
+The numbers above are from perl 5.42.3. CI runs the same comparison (5 criteria, with
+`tools/corpus-known.txt` as the list of known differences) on each version from 5.32:
+
+| perl | same | differ | failed | not in the list |
+|---|---|---|---|---|
+| 5.42 | 107 | 15 | 2 | none |
+| 5.40 | 108 | 14 | 2 | none |
+| 5.38 | 109 | 13 | 2 | none |
+| 5.36 | 111 | 11 | 2 | none |
+| 5.34 | 111 | 11 | 2 | none |
+| 5.32 | 111 | 11 | 2 | none |
+
+The scripts that differ are the same from version to version, except for the 4 that use the
+`class` feature (`class38`, `class40`, `class42`, `module_class`): on a perl that does not have
+what they need, they end with the same error under both and agree. The 2 that fail are
+`cond_overload` and `multiconcat` on every version.
+
 ## Repeating this
 
 Run these at the top level of the repository. With `-Iblib/lib -Iblib/arch` XSLoader does not find
