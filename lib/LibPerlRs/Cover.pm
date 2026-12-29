@@ -360,9 +360,15 @@ leaves out the time spent in files that are not reported on.
 
 =item *
 
-Tested on Linux with perl 5.42 built with threads. Other platforms,
-other versions of perl and perl without threads are untested, as are
-programs that start threads.
+Built and tested on Linux with perl 5.38, 5.40 and 5.42 with threads,
+and with perl 5.42 without threads. The comparison with Devel::Cover
+was made on perl 5.42 with threads only. Older versions of perl and
+other platforms are untested, as are programs that start threads.
+
+=item *
+
+The perl must have a shared libperl (C<perl -V:useshrplib> says
+C<true>). With a static libperl the build fails at the link step.
 
 =item *
 

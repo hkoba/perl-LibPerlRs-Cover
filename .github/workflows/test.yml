@@ -16,8 +16,8 @@ jobs:
   test:
     name: perl ${{ matrix.perl-version }}${{ matrix.threaded && ' threaded' || '' }}${{ matrix.experimental && ' (untested)' || '' }}
     runs-on: ubuntu-24.04
-    # Only perl 5.42 with threads is known to work. The other cells
-    # show where the rest stands without failing the run.
+    # A cell marked experimental shows where a perl that is not known
+    # to work stands, without failing the run.
     continue-on-error: ${{ matrix.experimental }}
 
     strategy:
@@ -25,9 +25,9 @@ jobs:
       matrix:
         include:
           - { perl-version: '5.42', threaded: true,  experimental: false }
-          - { perl-version: '5.42', threaded: false, experimental: true }
-          - { perl-version: '5.40', threaded: true,  experimental: true }
-          - { perl-version: '5.38', threaded: true,  experimental: true }
+          - { perl-version: '5.42', threaded: false, experimental: false }
+          - { perl-version: '5.40', threaded: true,  experimental: false }
+          - { perl-version: '5.38', threaded: true,  experimental: false }
 
     steps:
     - uses: actions/checkout@v6

@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[![Test](https://github.com/hkoba/perl-LibPerlRs-Cover/actions/workflows/test.yml/badge.svg)](https://github.com/hkoba/perl-LibPerlRs-Cover/actions/workflows/test.yml)
+
 [Devel::Cover](https://metacpan.org/pod/Devel::Cover) のデータベースを書き出す、高速な Perl の
 コードカバレッジ収集。
 
@@ -42,7 +44,9 @@ condition を取った場合 (perl 5.42.3、Linux x86_64):
 
 必要なもの:
 
-- スレッド付きでビルドした perl 5.42 (Linux)。それ以外はまだ確認していない。
+- perl 5.38、5.40、5.42 のいずれか (Linux)。CI では、この 3 つのスレッド付きの perl と、
+  スレッド無しの 5.42 で、ビルドとテストを行っている。上に書いた Devel::Cover との比較は、
+  スレッド付きの 5.42 だけで行った。これより古い perl と Linux 以外は確認していない。
   libperl が共有ライブラリの perl であること (`perl -V:useshrplib` が `true`)。Linux の
   ディストリビューションの perl はそうなっている。`-Duseshrplib` を付けずにソースから
   ビルドした perl では、リンクの段階で失敗する。

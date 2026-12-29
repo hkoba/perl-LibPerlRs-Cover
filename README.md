@@ -2,6 +2,8 @@
 
 [日本語](README.ja.md)
 
+[![Test](https://github.com/hkoba/perl-LibPerlRs-Cover/actions/workflows/test.yml/badge.svg)](https://github.com/hkoba/perl-LibPerlRs-Cover/actions/workflows/test.yml)
+
 Fast code coverage for Perl that writes a [Devel::Cover](https://metacpan.org/pod/Devel::Cover)
 database.
 
@@ -43,7 +45,9 @@ measurements and the comparison.
 
 You need:
 
-- perl 5.42 built with threads, on Linux. Nothing else has been tested yet.
+- perl 5.38, 5.40 or 5.42, on Linux. CI builds the module and runs its tests on these three with
+  threads, and on 5.42 without threads. The comparison with Devel::Cover described above was made
+  on 5.42 with threads only. Older perls and other platforms have not been tested.
   The perl must have a shared libperl (`perl -V:useshrplib` says `true`), as the perls of Linux
   distributions do. A perl built from source without `-Duseshrplib` fails at the link step.
 - A Rust toolchain (`cargo`, edition 2024) and LLVM with libclang, which libperl-rs needs for
