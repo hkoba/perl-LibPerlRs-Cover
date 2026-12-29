@@ -150,6 +150,28 @@ my $plain = by_line($run, "main.pl");
 is_deeply [sort keys %$plain], [qw(statement subroutine)], "... and reported";
 is_deeply $plain->{statement}, $main->{statement}, "... with the same statements";
 
+# The exit status of a program that dies is perl's own: nothing done
+# for coverage leaves an errno behind for perl to make it from.
+{
+    spew("dies.pl", qq{die "dying, as the test wants\\n";\n});
+    local $ENV{DEVEL_COVER_DB_FORMAT} = "JSON";
+    local $ENV{HARNESS_PERL_SWITCHES};
+    local $ENV{PERL5OPT};
+    my %status;
+    for my $with (0, 1) {
+        my $pid = fork // die "fork: $!";
+        unless ($pid) {
+            chdir $dir or die "chdir: $!";
+            open STDERR, ">", "/dev/null";
+            exec $^X, @inc, ($with ? "-MLibPerlRs::Cover=-db,dies_db,-silent,1" : ()), "dies.pl";
+            die "exec: $!";
+        }
+        waitpid $pid, 0;
+        $status{$with} = $? >> 8;
+    }
+    is $status{1}, $status{0}, "a program that dies exits as it does without coverage ($status{0})";
+}
+
 # Time: microseconds by statement.
 $Db = "timed_db";
 run_once(qw(-coverage all));

@@ -5,6 +5,11 @@ package LibPerlRs::Cover;
 
 our $VERSION = '0.01';
 
+# Nothing done here may leave its errno behind: perl makes the exit
+# status of a program that dies from it (255 when it is 0). So $! is
+# put back after loading, after import and after INIT.
+local $!;
+
 require XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
 
@@ -14,6 +19,7 @@ my @Pod;  # what followed "pod-" in "-coverage pod-also_private-xx"
 sub import {
     my $class = shift;
     return if $Started++;
+    local $!;
 
     my $env = defined $ENV{LIBPERLRS_COVER_OPTIONS} ? $ENV{LIBPERLRS_COVER_OPTIONS}
             : defined $ENV{DEVEL_COVER_OPTIONS}     ? $ENV{DEVEL_COVER_OPTIONS}
@@ -97,7 +103,7 @@ sub import {
 
 # This module is loaded first, so its INIT block runs first and its
 # END block runs last.
-INIT { _snapshot() if $Started }
+INIT { local $!; _snapshot() if $Started }
 
 END { _finish() if $Started }
 
