@@ -28,6 +28,10 @@ jobs:
           - { perl-version: '5.42', threaded: false, experimental: false }
           - { perl-version: '5.40', threaded: true,  experimental: false }
           - { perl-version: '5.38', threaded: true,  experimental: false }
+          # Not known to work yet: to find how far back support can go.
+          - { perl-version: '5.36', threaded: true,  experimental: true }
+          - { perl-version: '5.34', threaded: true,  experimental: true }
+          - { perl-version: '5.32', threaded: true,  experimental: true }
 
     steps:
     - uses: actions/checkout@v6
