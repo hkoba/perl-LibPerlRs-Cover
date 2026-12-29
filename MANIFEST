@@ -2,6 +2,7 @@ build.rs
 builder/cargo-build.pl
 Cargo.lock
 Cargo.toml
+Changes
 docs/internals.ja.md
 docs/internals.md
 docs/results.ja.md

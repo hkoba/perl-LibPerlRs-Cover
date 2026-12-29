@@ -1,0 +1,12 @@
+Revision history for LibPerlRs-Cover
+
+0.01
+    - First release.
+    - Collects statement, subroutine, branch, condition and pod coverage
+      and writes it as a Devel::Cover 1.52 database, for Devel::Cover's
+      cover command to report.
+    - Options -db, -coverage, -silent, -blib, -inc and +inc.
+      -merge 1 and -summary 0 are accepted.
+    - Database format JSON or Sereal, chosen as Devel::Cover chooses it.
+    - Needs perl 5.32 or later with a shared libperl, and a Rust
+      toolchain to build. Tested on perl 5.32 to 5.42 on Linux.
