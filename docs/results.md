@@ -1,98 +1,114 @@
-# 計測結果
+# Measurements
+
+[日本語](results.ja.md)
 
 (2026-12-28, perl 5.42.3 thread-multi, Devel::Cover 1.52, Linux x86_64)
 
-LibPerlRs::Cover 0.01 (libperl-rs 0.4.11) を Devel::Cover 1.52 と比べた結果。「既知の差」の番号は
-`LibPerlRs::Cover` の POD の「DIFFERENCES FROM Devel::Cover」の番号。
+LibPerlRs::Cover 0.01 (libperl-rs 0.4.11) compared with Devel::Cover 1.52. The numbers of the
+"known differences" are those of "DIFFERENCES FROM Devel::Cover" in the POD of `LibPerlRs::Cover`.
 
-## 速度
+## Speed
 
-Plack のテストスイート (154 ファイル、fork した子を含め 199 プロセス):
+The test suite of Plack (154 files, 199 processes with the forked children):
 
-| | 時間 |
+| | time |
 |---|---|
-| 素の `prove -l -r t` | 20.7〜20.9s |
+| plain `prove -l -r t` | 20.7–20.9s |
 | Devel::Cover 1.52 (`-coverage statement,subroutine,branch,condition`) | 92.2s |
-| LibPerlRs::Cover (既定: branch, condition 込み)、空の db から | 28.0s |
-| 同、2 回目以降 (structure が db にある) | 23.3〜25.7s |
-| LibPerlRs::Cover `-coverage statement,subroutine` | 22.5〜25.5s |
-| LibPerlRs::Cover, `prove -j8`、空の db から / 2 回目以降 | 5.5s / 4.2s |
-| Devel::Cover 1.52、上の 4 基準 + pod | 101s |
-| LibPerlRs::Cover、上の 4 基準 + pod、空の db から | 32.5s |
-| 同、2 回目以降 | 23.7〜24.1s |
+| LibPerlRs::Cover (default: with branch and condition), empty db | 28.0s |
+| the same, later runs (the structure is in the db) | 23.3–25.7s |
+| LibPerlRs::Cover `-coverage statement,subroutine` | 22.5–25.5s |
+| LibPerlRs::Cover, `prove -j8`, empty db / later runs | 5.5s / 4.2s |
+| Devel::Cover 1.52, the 4 criteria above + pod | 101s |
+| LibPerlRs::Cover, the 4 criteria above + pod, empty db | 32.5s |
+| the same, later runs | 23.7–24.1s |
 
-スイート全体では、branch / condition を取る分は計測のばらつき (±1.5s) に埋もれる。
-空の db からの 1 回目が遅いのは、まだ記録の無い sub に対して B::Deparse (pod を取るなら
-Pod::Coverage も) を呼ぶため ([internals.md](internals.md))。2 回目以降は pod を取っても変わらない。
+Over the whole suite, what branch and condition coverage cost is lost in the variation between
+runs (±1.5s). The first run, from an empty db, is slower because B::Deparse (and Pod::Coverage,
+when pod is collected) is called for the subs the db does not describe yet (see
+[internals.md](internals.md)). In later runs collecting pod makes no difference.
 
-1 プロセスあたり (`/usr/bin/perl` を直接起動、15 回の最小値):
+Per process (`/usr/bin/perl` started directly, the minimum of 15 runs):
 
-| | 素 | statement, subroutine | 既定 (+ branch, condition) | Devel::Cover 1.52 (同じ 4 基準) |
+| | plain | statement, subroutine | default (+ branch, condition) | Devel::Cover 1.52 (the same 4 criteria) |
 |---|---|---|---|---|
 | `t/Plack-Request/params.t` | 76ms | 88ms | 88ms | 296ms |
-| 同、空の db から (B::Deparse を呼ぶ) | | | 177ms | |
-| `bench/hot.pl` (文 355 万回、`\|\|` 200 万回、`?:` 225 万回) | 229ms | 259ms | 391ms | 2505ms |
+| the same, empty db (B::Deparse is called) | | | 177ms | |
+| `bench/hot.pl` (3.55 million statements, 2 million `\|\|`, 2.25 million `?:`) | 229ms | 259ms | 391ms | 2505ms |
 
-`bench/hot.pl` に `-coverage all` (time も取る) を付けると 500ms。
+`bench/hot.pl` with `-coverage all` (which collects time too) takes 500ms.
 
-params.t での上乗せ 12ms のうち、INIT 時の処理が約 1.8ms、END 時の走査と書き出しが約 4ms
-(`LIBPERLRS_COVER_TIMING=1` で表示)。残りはロードと、`$^P` による最適化抑止・フックの分。
+Of the 12ms added to params.t, about 1.8ms is the work at INIT and about 4ms the walk and the
+writing at END (shown with `LIBPERLRS_COVER_TIMING=1`). The rest is loading, the optimisations
+turned off through `$^P`, and the hooks.
 
-## Devel::Cover 1.52 との一致
+## Agreement with Devel::Cover 1.52
 
-比較は `tools/dump-db.pl` (Devel::Cover::DB で読み、ファイル・基準・行ごとに値を並べる) の
-出力の diff。同じ行の中での文の順序は比べていない。
+The comparison is a diff of the output of `tools/dump-db.pl`, which reads a database with
+Devel::Cover::DB and lists the values by file, criterion and line. The order of the statements
+within a line is not compared.
 
-branch と condition は、結果の数 (true / false、`!l` / `l&&!r` / `l&&r` など) を全て並べ、
-条件式のテキストと種類 (`or_3` など) も比べている。
+For branch and condition, all the counts of the outcomes are listed (true / false, `!l` /
+`l&&!r` / `l&&r` and so on), and the text and the kind (`or_3` and so on) of each condition are
+compared too.
 
-- **Devel::Cover 自身のテスト用スクリプト 124 本** (開発版の `tests/`): 108 本で 4 基準とも完全一致。
-  13 本は既知の差の 1〜5 で説明がつく。`anon_line` は 1.52 側の結果が実行ごとに変わる
-  (既知の差 2)。`exec_die` は Devel::Cover の内部関数を差し替えて書き出しを失敗させる
-  テストで、比較の対象にならない。`multiconcat` は 1.52 側が終了せず比較できない。
-  branch / condition に差が出るのは 8 本で、既知の差 1 (`class` の 3 本)、4 (`inc_sub`)、
-  5 (overload の 4 本) で説明がつく。
-- **Plack**: 8623 行 (うち branch / condition は 846 行) のうち、説明のつかない差は無し。
-  差が出るのは次の 4 種類。
-  - `lib/Plack/Util.pm:145-148` — `eval {...} || do {...}` の中の文。1.52 は報告しない (既知の差 3)。
-  - `lib/Plack/Util/Accessor.pm:2` の `BEGIN` の呼び出し回数。1.52 は 165、こちらは 139。
-    同じブロックの文は 1.52 でも 139 回なので、1.52 側の数え違いと見ている (原因は未確認)。
-  - `lib/HTTP/Server/PSGI.pm` の 21 行 (うち branch 4 行)。リクエストボディがヘッダと同じ read で
-    届くかどうかで通る経路が変わる箇所で、プロセスの速さに左右される。合計は一致する
-    (176 行の branch は 1.52 が 46 + 77、こちらが 6 + 117 で、どちらも 123)。
-  - `t/Plack-Middleware/stacktrace/multiple_exceptions.t:12` の `""` の overload の呼び出し回数。
-    1.52 は 17、こちらは 13 (既知の差 5: 1.52 は条件の値を自分でも調べる)。
-- **pod** (Pod::Coverage 0.23、CountParents あり): 上の 4 基準に pod を足して比べた。
-  - コーパス 124 本: 107 本で 5 基準とも完全一致。pod の行があるのは 16 本 (46 行) で、
-    pod の値に差は無い。4 基準のときから増えた差は `delete_package` だけで、1.52 は
-    pod を取ると `Symbol::delete_package` のあるこのスクリプトで空の db を書く
-    (Devel::Cover の GH-313。開発版では直っている)。`pod` / `pod_nocp` / `uncoverable_pod`
-    (`pod-also_private-xx`、`pod-nocp-...` のオプション付き) も一致する。
-  - Plack: 8870 行のうち pod は 247 行で、全て一致。全体の差は上の `Util.pm`、`Accessor.pm`、
-    `multiple_exceptions.t` の 3 種類だけ。
-  - 1.52 は pod を取るとき、文が 1 つも無いファイルでも sub があれば報告する
-    (コーパスの `final_op`)。これも合わせてある。
-- `prove -j8` での結果は、直列実行と比べて `lib/Plack/App/WrapCGI.pm` の 7 行だけが違う。
-  子プロセスの終了を待つ間のループで、回数が負荷に左右される箇所。
-- `cover` の text / html レポートは、この DB からそのまま生成できる (Sereal と JSON の両形式)。
-  branch / condition を含む text レポートは、小さな例で 1.52 の DB からのものと一字一句同じ。
+- **The 124 test scripts of Devel::Cover itself** (`tests/` of the development version): 108 agree
+  completely on the 4 criteria. 13 are explained by the known differences 1 to 5. The result of
+  `anon_line` under 1.52 changes from run to run (known difference 2). `exec_die` replaces an
+  internal function of Devel::Cover to make the writing fail, and is not something to compare.
+  `multiconcat` does not finish under 1.52 and cannot be compared.
+  8 scripts differ in branch or condition, explained by the known differences 1 (the 3 `class`
+  scripts), 4 (`inc_sub`) and 5 (the 4 overload scripts).
+- **Plack**: of 8623 lines (846 of them branch or condition), none differs without an
+  explanation. The differences are of these 4 kinds.
+  - `lib/Plack/Util.pm:145-148`: statements inside `eval {...} || do {...}`. 1.52 does not report
+    them (known difference 3).
+  - The number of calls of `BEGIN` at `lib/Plack/Util/Accessor.pm:2`. 1.52 has 165, this module
+    139. The statements of the same block are counted 139 times by 1.52 too, so this looks like a
+    miscount in 1.52 (the cause has not been found).
+  - 21 lines of `lib/HTTP/Server/PSGI.pm` (4 of them branch). The path taken there depends on
+    whether the body of a request arrives in the same read as its headers, which depends on how
+    fast the processes are. The totals agree (the branch at line 176 is 46 + 77 under 1.52 and
+    6 + 117 here, 123 either way).
+  - The number of calls of the `""` overload at
+    `t/Plack-Middleware/stacktrace/multiple_exceptions.t:12`. 1.52 has 17, this module 13 (known
+    difference 5: 1.52 looks at the value of a condition itself).
+- **pod** (Pod::Coverage 0.23, with CountParents): compared with pod added to the 4 criteria
+  above.
+  - The 124 scripts: 107 agree completely on the 5 criteria. 16 of them have pod lines (46 lines),
+    and no pod value differs. The only difference that the 4 criteria did not have is
+    `delete_package`: when pod is collected, 1.52 writes an empty db for this script, which calls
+    `Symbol::delete_package` (GH-313 of Devel::Cover, fixed in the development version). `pod`,
+    `pod_nocp` and `uncoverable_pod` (run with options, `pod-also_private-xx` and `pod-nocp-...`)
+    agree too.
+  - Plack: 247 of the 8870 lines are pod, and all of them agree. The differences overall are only
+    the 3 kinds above in `Util.pm`, `Accessor.pm` and `multiple_exceptions.t`.
+  - When pod is collected, 1.52 reports a file that has a sub but not a single statement
+    (`final_op` among the scripts). This module does the same.
+- The result under `prove -j8` differs from that of a serial run in 7 lines of
+  `lib/Plack/App/WrapCGI.pm` only: a loop that waits for a child process to end, where the count
+  depends on the load.
+- The text and html reports of `cover` are made from this database as it is (in both formats,
+  Sereal and JSON). For a small example, the text report with branch and condition is the same,
+  character for character, as the one from the database of 1.52.
 
-## 再現
+## Repeating this
 
-リポジトリの toplevel で実行する。`-Iblib/lib -Iblib/arch` では XSLoader が .so を見つけられず
-DynaLoader に落ち、起動が約 6ms 遅くなるので、時間の計測は install 後の配置で行うこと。
+Run these at the top level of the repository. With `-Iblib/lib -Iblib/arch` XSLoader does not find
+the .so and falls back to DynaLoader, which makes startup about 6ms slower: measure time with the
+module installed.
 
 ```sh
-# Devel::Cover のテスト用スクリプトでの突き合わせ (CORPUS/tests/ に Devel::Cover の tests/ を置く)。
-# statement, subroutine, branch, condition を比べる
+# Compare on the test scripts of Devel::Cover (put Devel::Cover's tests/ at CORPUS/tests/).
+# statement, subroutine, branch, condition
 zsh tools/diff-corpus.zsh CORPUS WORK
-# pod も比べる
+# with pod too
 COVERAGE=statement,subroutine,branch,condition,pod zsh tools/diff-corpus.zsh CORPUS WORK
 
-# 実プロジェクト
+# A real project
 HARNESS_PERL_SWITCHES="-MDevel::Cover=-db,/tmp/dc,-coverage,statement,subroutine,branch,condition" prove -l -r t
 HARNESS_PERL_SWITCHES="-MLibPerlRs::Cover=-db,/tmp/rs" prove -l -r t
-perl tools/dump-db.pl /tmp/dc > dc.dump    # runs をマージするので、db のコピーに対して行う
+perl tools/dump-db.pl /tmp/dc > dc.dump    # merges the runs, so do it on a copy of the db
 perl tools/dump-db.pl /tmp/rs > rs.dump
 diff dc.dump rs.dump
 ```

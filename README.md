@@ -1,5 +1,7 @@
 # LibPerlRs::Cover
 
+[日本語](README.ja.md)
+
 Fast code coverage for Perl that writes a [Devel::Cover](https://metacpan.org/pod/Devel::Cover)
 database.
 
@@ -34,7 +36,7 @@ condition coverage, perl 5.42.3, Linux x86_64:
 | LibPerlRs::Cover, `prove -j8`, empty database / later runs | 5.5 s / 4.2 s |
 
 On the same suite the two databases agree on all but a few dozen of the 8623 lines they
-report, and each of those is explained. See [docs/results.md](docs/results.md) (in Japanese) for the
+report, and each of those is explained. See [docs/results.md](docs/results.md) for the
 measurements and the comparison.
 
 ## Install
@@ -100,8 +102,8 @@ known differences; the ones to know before you start:
 
 - `perldoc LibPerlRs::Cover` — options, environment, differences from Devel::Cover, limitations.
 - [docs/results.md](docs/results.md) — speed and agreement with Devel::Cover 1.52, and how to
-  repeat the comparison (in Japanese).
-- [docs/internals.md](docs/internals.md) — how it works (in Japanese).
+  repeat the comparison.
+- [docs/internals.md](docs/internals.md) — how it works.
 
 `tools/` has the scripts that compare a database with Devel::Cover's, and `bench/` a benchmark.
 They are for development and are not installed.
