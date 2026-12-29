@@ -13,6 +13,7 @@
 ^MANIFEST\.bak$
 \.tar\.gz$
 ^LibPerlRs-Cover-
+^cover_db/
 
 # Development only: comparison against Devel::Cover, benchmarks
 ^tools/
