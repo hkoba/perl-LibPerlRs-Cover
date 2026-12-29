@@ -49,6 +49,7 @@ EOF
 
 my @inc = map { ("-I", $_) } grep !ref, @INC;
 my $Db  = "cover_db";
+my $Script = "main.pl";
 sub run_once {
     my $options = join ",", "-db", $Db, @_;
     local $ENV{DEVEL_COVER_DB_FORMAT} = "JSON";
@@ -57,7 +58,7 @@ sub run_once {
     my $pid = fork // die "fork: $!";
     unless ($pid) {
         chdir $dir or die "chdir: $!";
-        exec $^X, @inc, "-MLibPerlRs::Cover=$options", "main.pl";
+        exec $^X, @inc, "-MLibPerlRs::Cover=$options", $Script;
         die "exec: $!";
     }
     waitpid $pid, 0;
@@ -170,6 +171,28 @@ is_deeply $plain->{statement}, $main->{statement}, "... with the same statements
         $status{$with} = $? >> 8;
     }
     is $status{1}, $status{0}, "a program that dies exits as it does without coverage ($status{0})";
+}
+
+# -ignore / +ignore: files whose names match are left out, be they
+# loaded while the program compiles (Foo.pm) or while it runs (Late.pm).
+{
+    spew("Late.pm", "package Late;\nsub f { 1 }\n1;\n");
+    spew("ignore.pl", qq{use lib ".";\nuse Foo;\nFoo->new;\nrequire Late;\nLate::f();\n});
+    $Script = "ignore.pl";
+    my $files = sub {
+        $Db = shift;
+        run_once(@_) for 1 .. 2;    # the second run reads the structure of the first
+        map { [sort keys %{ $_->{digests} }] } runs();
+    };
+    is_deeply [$files->("ignore0_db")],
+        [([qw(Foo.pm Late.pm ignore.pl)]) x 2], "without -ignore: every file";
+    is_deeply [$files->("ignore1_db", "+ignore", "Foo")],
+        [([qw(Late.pm ignore.pl)]) x 2], "+ignore Foo";
+    is_deeply [$files->("ignore2_db", "+ignore", "^Late")],
+        [([qw(Foo.pm ignore.pl)]) x 2], "+ignore ^Late: a file loaded at run time";
+    is_deeply [$files->("ignore3_db", "-ignore", '^Foo\.pm$', "Late", "-silent", 1)],
+        [(["ignore.pl"]) x 2], "-ignore with two patterns";
+    ($Db, $Script) = ("cover_db", "main.pl");
 }
 
 # Time: microseconds by statement.

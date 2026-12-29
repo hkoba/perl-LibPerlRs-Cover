@@ -93,8 +93,8 @@ perl -MLibPerlRs::Cover=-coverage,all ...                    # time と pod も�
 perl -MLibPerlRs::Cover=-coverage,statement,subroutine,pod-also_private-xx ...
 ```
 
-対応しているオプションは `-db`、`-coverage`、`-silent`、`-blib`、`-inc`、`+inc`。それ以外
-(`-select`、`-ignore`、`-dir` など) は警告して無視する。オプションと環境変数の説明は
+対応しているオプションは `-db`、`-coverage`、`-silent`、`-blib`、`-inc`、`+inc`、`-ignore`、
+`+ignore`。それ以外 (`-select`、`-dir` など) は警告して無視する。オプションと環境変数の説明は
 `perldoc LibPerlRs::Cover` にある。
 
 ## Devel::Cover との差
@@ -108,8 +108,8 @@ perl -MLibPerlRs::Cover=-coverage,statement,subroutine,pod-also_private-xx ...
   取らない実行は同じデータベースを使えない。基準を変えるときはデータベースを消す。
 - `bool` の overload は、カバレッジ無しのときと同じ回数だけ呼ばれる。Devel::Cover 1.52 は
   条件の値を調べるために余分に呼ぶ。
-- `-select`、`-ignore`、`-dir` には対応していない。`@INC` の外にあるファイルを全て報告する
-  (`blib` ディレクトリがあるときはテストファイルを除く)。
+- `-select`、`-dir` には対応していない。`@INC` の外にあるファイルを全て報告する (`blib`
+  ディレクトリがあるときのテストファイルと、`-ignore` / `+ignore` で指定したものを除く)。
 
 ## ドキュメント
 

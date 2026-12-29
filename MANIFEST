@@ -9,6 +9,7 @@ docs/results.ja.md
 docs/results.md
 lib/LibPerlRs/Cover.pm
 lib/LibPerlRs/Cover/Deparse.pm
+lib/LibPerlRs/Cover/Ignore.pm
 lib/LibPerlRs/Cover/Pod.pm
 LICENSE
 Makefile.PL

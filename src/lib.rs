@@ -207,6 +207,11 @@ struct State {
     /// trailing slash.
     inc: Vec<Vec<u8>>,
     blib: bool,
+    /// There are -ignore / +ignore patterns. They are Perl's to match:
+    /// `judged` is what LibPerlRs::Cover::Ignore::judge said of each file
+    /// name asked about so far, true for a file to leave out.
+    ignore: bool,
+    judged: HashMap<Vec<u8>, bool>,
     start: f64,
     script: String,
     os: String,
@@ -801,6 +806,7 @@ fn _start(
     format: &str,
     inc: &str,
     blib: IV,
+    ignore: IV,
     decisions: IV,
     timed: IV,
     pod: IV,
@@ -864,6 +870,8 @@ fn _start(
             format,
             inc: incs,
             blib: blib != 0,
+            ignore: ignore != 0,
+            judged: HashMap::new(),
             start: now(),
             script: script.to_string(),
             os: os.to_string(),
@@ -899,9 +907,12 @@ fn _start(
 /// the INIT and END blocks before perl takes them off its lists, and
 /// the subs of the reported files before the program can replace
 /// them.
+///
+/// Returns the files met that -ignore / +ignore have not been asked
+/// about, as `unjudged_text` writes them: answer with `_judged`.
 #[xs_sub]
-fn _snapshot(my_perl: &Perl) {
-    let Some(st) = (unsafe { ST.as_mut() }) else { return };
+fn _snapshot(my_perl: &Perl) -> String {
+    let Some(st) = (unsafe { ST.as_mut() }) else { return String::new() };
     let t0 = now();
     st.inits = my_perl.special_blocks(Phase::Init).iter().map(Cv::refcnt_inc).collect();
     st.ends = my_perl.special_blocks(Phase::End).iter().map(Cv::refcnt_inc).collect();
@@ -916,8 +927,10 @@ fn _snapshot(my_perl: &Perl) {
             kept.push(cv.refcnt_inc());
         }
     });
+    let unjudged = unjudged_text(&report.unjudged);
     st.kept = kept;
     timing("INIT", t0);
+    unjudged
 }
 
 fn unescape(s: &str) -> String {
@@ -939,7 +952,33 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Take in what LibPerlRs::Cover::Deparse::describe and
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// The files to ask LibPerlRs::Cover::Ignore::judge about, one "f\t<name in hex>" a
+/// line.
+fn unjudged_text(names: &[Vec<u8>]) -> String {
+    names.iter().map(|n| format!("f\t{}", hex(n))).collect::<Vec<_>>().join("\n")
+}
+
+/// The answers of LibPerlRs::Cover::Ignore::judge to what `_snapshot` asked.
+#[xs_sub]
+fn _judged(_my_perl: &Perl, text: &str) {
+    if let Some(st) = unsafe { ST.as_mut() } {
+        take_described(st, text);
+    }
+}
+
+/// Take in what LibPerlRs::Cover::Ignore::judge,
+/// LibPerlRs::Cover::Deparse::describe and
 /// LibPerlRs::Cover::Pod::describe returned.
 fn take_described(st: &mut State, text: &str) {
     for line in text.lines() {
@@ -949,6 +988,12 @@ fn take_described(st: &mut State, text: &str) {
             ("r", 2) => {
                 if let Some(root) = addr(1) {
                     st.described.insert(root);
+                }
+                continue;
+            }
+            ("f", 3) => {
+                if let Some(name) = unhex(f[1]) {
+                    st.judged.insert(name, f[2] == "1");
                 }
                 continue;
             }
@@ -991,11 +1036,12 @@ fn _report(my_perl: &Perl, described: &str) -> String {
     let result = Report::new(my_perl, st).run();
     timing("END", t0);
     match result {
-        Ok(needs) if needs.is_empty() => {
+        Ok((files, _)) if !files.is_empty() => format!("?\n{}", unjudged_text(&files)),
+        Ok((_, needs)) if needs.is_empty() => {
             st.done = true;
             String::new()
         }
-        Ok(needs) => {
+        Ok((_, needs)) => {
             let mut out = String::from("?");
             let mut seen = HashSet::new();
             for code in needs {
@@ -1167,6 +1213,8 @@ struct Report<'a> {
     st: &'a State,
     files: Vec<FileEntry>,
     by_name: HashMap<Vec<u8>, Option<Loc>>,
+    /// Files taken for now that -ignore / +ignore may yet leave out.
+    unjudged: Vec<Vec<u8>>,
     last_ptr: *const c_char,
     last_loc: Option<Loc>,
     seen_root: HashSet<usize>,
@@ -1231,6 +1279,7 @@ impl<'a> Report<'a> {
             st,
             files: Vec::new(),
             by_name: HashMap::new(),
+            unjudged: Vec::new(),
             last_ptr: std::ptr::null(),
             last_loc: None,
             seen_root: HashSet::new(),
@@ -1299,6 +1348,15 @@ impl<'a> Report<'a> {
         }
         if self.st.inc.iter().any(|inc| norm.starts_with(inc)) {
             return None;
+        }
+        if self.st.ignore {
+            match self.st.judged.get(&norm) {
+                Some(true) => return None,
+                Some(false) => {}
+                // Taken until Perl has matched the patterns: `run`
+                // writes nothing while a file is in doubt.
+                None => self.unjudged.push(norm.clone()),
+            }
         }
         self.files.push(FileEntry { norm, abs, units: Vec::new() });
         Some(self.files.len() - 1)
@@ -1537,7 +1595,10 @@ impl<'a> Report<'a> {
     /// Returns the code whose branches and conditions have to be
     /// described before the database can be written; none when it
     /// was written.
-    fn run(mut self) -> Result<Vec<Code>, String> {
+    ///
+    /// Or the files that -ignore / +ignore must be asked about first:
+    /// nothing is written then, and no sub is asked to be described.
+    fn run(mut self) -> Result<(Vec<Vec<u8>>, Vec<Code>), String> {
         let perl = self.perl;
 
         // Named subs, in an order that does not depend on hash order.
@@ -1587,7 +1648,10 @@ impl<'a> Report<'a> {
         roots.extend(keyed.into_iter().map(|k| (k.3, CvOrigin::Named)));
         self.cvs(&roots);
 
-        self.write()
+        if !self.unjudged.is_empty() {
+            return Ok((std::mem::take(&mut self.unjudged), Vec::new()));
+        }
+        self.write().map(|needs| (Vec::new(), needs))
     }
 
     fn write(self) -> Result<Vec<Code>, String> {
@@ -2053,5 +2117,5 @@ fn layout(
 
 xs_boot! {
     package = "LibPerlRs::Cover";
-    subs = [_start, _snapshot, _report, _pause];
+    subs = [_start, _snapshot, _judged, _report, _pause];
 }

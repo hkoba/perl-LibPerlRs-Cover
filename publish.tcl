@@ -11,8 +11,8 @@
 #               rehearsal; step 6 uploads and step 7 tags and pushes.
 #
 # The version is NOT bumped here. Before running, by hand:
-#   - set $VERSION in lib/LibPerlRs/Cover.pm, lib/LibPerlRs/Cover/Deparse.pm
-#     and lib/LibPerlRs/Cover/Pod.pm
+#   - set $VERSION in lib/LibPerlRs/Cover.pm and in Deparse.pm, Ignore.pm
+#     and Pod.pm under lib/LibPerlRs/Cover/
 #     (a developer release has an underscore: 0.01_01; the stable release
 #     after 0.01_01 is 0.02, since 0.01_01 sorts above 0.01)
 #   - put that version, with the date, at the top of Changes
@@ -142,8 +142,9 @@ STEP 1 "preconditions (clean tree / main / up to date / tag is new)" {
     }
 }
 
-STEP 2 "version consistency (Cover.pm / Deparse.pm / Pod.pm / Changes)" {
-    foreach pm {lib/LibPerlRs/Cover/Deparse.pm lib/LibPerlRs/Cover/Pod.pm} {
+STEP 2 "version consistency (Cover.pm / Deparse.pm / Ignore.pm / Pod.pm / Changes)" {
+    foreach pm {lib/LibPerlRs/Cover/Deparse.pm lib/LibPerlRs/Cover/Ignore.pm
+                lib/LibPerlRs/Cover/Pod.pm} {
         set v [readModuleVersion $pm]
         if {$v ne $::version} {
             error "$pm has version $v,\
@@ -200,7 +201,7 @@ STEP 5 "make the tarball and inspect it (contents / kwalitee)" {
             Cargo.toml Cargo.lock build.rs
             src/lib.rs src/out.rs builder/cargo-build.pl
             lib/LibPerlRs/Cover.pm lib/LibPerlRs/Cover/Deparse.pm
-            lib/LibPerlRs/Cover/Pod.pm t/01_basic.t
+            lib/LibPerlRs/Cover/Ignore.pm lib/LibPerlRs/Cover/Pod.pm t/01_basic.t
         } {
             if {$need ni $files} {
                 error "$::tarball lacks $need"

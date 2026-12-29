@@ -16,6 +16,7 @@ XSLoader::load(__PACKAGE__, $VERSION);
 
 my $Started;
 my @Pod;  # what followed "pod-" in "-coverage pod-also_private-xx"
+my $Ignoring;  # -ignore / +ignore was given: LibPerlRs::Cover::Ignore is loaded
 
 sub import {
     my $class = shift;
@@ -29,7 +30,7 @@ sub import {
 
     my ($db, $silent, $blib) = ("cover_db", 0, -d "blib" ? 1 : 0);
     my $default_inc = 1;
-    my (@inc, @unsupported);
+    my (@inc, @ignore, @unsupported);
     # branch and condition by default; "-coverage statement,subroutine"
     # leaves them out, and with them the hooks on the logical ops.
     my $decisions = 1;
@@ -66,6 +67,13 @@ sub import {
             push @inc, shift @o while @o && $o[0] !~ /^[-+]/;
             next;
         };
+        # -ignore drops Devel::Cover's own default, /Devel/Cover[./]. The
+        # files of Devel::Cover and of this module are never reported
+        # here, so both forms add to what is ignored.
+        /^[-+]ignore/ && do {
+            push @ignore, shift @o while @o && $o[0] !~ /^[-+]/;
+            next;
+        };
         push @unsupported, $_;
         shift @o while @o && $o[0] !~ /^[-+]/;
     }
@@ -73,6 +81,11 @@ sub import {
         if @unsupported && !$silent;
 
     push @inc, grep !ref, @INC if $default_inc;
+    if (@ignore) {
+        require LibPerlRs::Cover::Ignore;
+        LibPerlRs::Cover::Ignore::set(@ignore);
+        $Ignoring = 1;
+    }
 
     # The same choice Devel::Cover::DB::IO makes, without loading
     # anything: Sereal when both halves are installed, else JSON.
@@ -97,14 +110,20 @@ sub import {
     # keeps its nextstate) and evals named "(eval N)[file:line]".
     $^P |= 0x004 | 0x100;
 
-    my $err = _start($db, $format, join("\n", @inc), $blib ? 1 : 0, $decisions, $timed, $pod, join("-", @Pod),
+    my $err = _start($db, $format, join("\n", @inc), $blib ? 1 : 0, $Ignoring ? 1 : 0, $decisions, $timed, $pod, join("-", @Pod),
                      $0, $^O, sprintf("%vd", $^V));
     die __PACKAGE__ . ": $err\n" if length $err;
 }
 
 # This module is loaded first, so its INIT block runs first and its
 # END block runs last.
-INIT { local $!; _snapshot() if $Started }
+INIT {
+    local $!;
+    if ($Started) {
+        my $files = _snapshot();
+        _judged(LibPerlRs::Cover::Ignore::judge($files)) if $Ignoring && length $files;
+    }
+}
 
 END { _finish() if $Started }
 
@@ -120,9 +139,10 @@ sub _finish {
         last unless $r =~ s/^\?\n?//;
         _pause(1);
         print STDERR __PACKAGE__, ": describing ", scalar(() = $r =~ /^[ms]\t/mg), " subs for $0\n"
-            if $ENV{LIBPERLRS_COVER_TIMING};
+            if $ENV{LIBPERLRS_COVER_TIMING} && $r =~ /^[ms]\t/m;
         my $d = eval {
             my @d;
+            push @d, LibPerlRs::Cover::Ignore::judge($r) if $Ignoring;
             if ($r =~ /^[ms]\t\d+\t\d+\td/m) {
                 require LibPerlRs::Cover::Deparse;
                 push @d, LibPerlRs::Cover::Deparse::describe($r);
@@ -236,6 +256,18 @@ directories of C<@INC>. C<+inc> adds to them, C<-inc> replaces them.
 A directory inside the one the program starts in is never left out:
 it is taken for code under test.
 
+=item -ignore regexp ... / +ignore regexp ...
+
+Files whose names match one of the regular expressions are not
+reported on. The name matched is the one in the database: relative
+to the directory the program starts in for a file inside it, absolute
+for any other. So C<+ignore ^t/lib/> leaves out the helper modules of
+a test suite.
+
+Both forms add to what is ignored. In Devel::Cover C<-ignore> also
+drops its default pattern, the one for Devel::Cover's own files; here
+those files, and the files of this module, are never reported on.
+
 =item -merge 1, -summary 0
 
 Accepted. Runs are always merged into the database, and there is no
@@ -243,8 +275,8 @@ summary to print.
 
 =back
 
-Other options of Devel::Cover (C<-select>, C<-ignore>, C<-dir>,
-C<-merge 0>, ...) are not supported. They are ignored with a warning.
+Other options of Devel::Cover (C<-select>, C<-dir>, C<-merge 0>, ...)
+are not supported. They are ignored with a warning.
 
 =head1 ENVIRONMENT
 
