@@ -1,4 +1,4 @@
-//! LibPerlRs::Cover — experiment: collect statement, subroutine,
+//! LibPerlRs::Cover: collect statement, subroutine,
 //! branch and condition coverage with libperl-rs and write it as a
 //! Devel::Cover 1.52 database, so that Devel::Cover's own `cover`
 //! reports on it.

@@ -11,12 +11,22 @@ unless ($? == 0) {
 WriteMakefile(
     NAME             => 'LibPerlRs::Cover',
     VERSION_FROM     => 'lib/LibPerlRs/Cover.pm',
-    ABSTRACT         => 'Experiment: Devel::Cover-compatible coverage collection in Rust',
+    ABSTRACT         => 'Fast code coverage that writes a Devel::Cover database',
     LICENSE          => 'perl_5',
     MIN_PERL_VERSION => '5.020',
     CONFIGURE_REQUIRES => { 'ExtUtils::MakeMaker' => '6.64' },
     TEST_REQUIRES      => { 'Test::More' => '0.88' },
     realclean          => { FILES => 'target' },
+    META_MERGE         => {
+        'meta-spec' => { version => 2 },
+        resources   => {
+            repository => {
+                type => 'git',
+                url  => 'https://github.com/hkoba/perl-LibPerlRs-Cover.git',
+                web  => 'https://github.com/hkoba/perl-LibPerlRs-Cover',
+            },
+        },
+    },
 );
 
 # Same recipe as libperl-rs/xs-demo-cpan: cargo builds the shared

@@ -2,6 +2,8 @@ build.rs
 builder/cargo-build.pl
 Cargo.lock
 Cargo.toml
+docs/internals.md
+docs/results.md
 lib/LibPerlRs/Cover.pm
 lib/LibPerlRs/Cover/Deparse.pm
 lib/LibPerlRs/Cover/Pod.pm

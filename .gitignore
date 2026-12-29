@@ -6,3 +6,4 @@ Makefile.old
 MYMETA.*
 *.tar.gz
 LibPerlRs-Cover-*/
+MANIFEST.bak

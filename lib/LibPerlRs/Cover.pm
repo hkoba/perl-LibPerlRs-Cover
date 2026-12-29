@@ -141,22 +141,264 @@ sub _finish {
 1;
 __END__
 
+=encoding utf-8
+
 =head1 NAME
 
-LibPerlRs::Cover - experiment: Devel::Cover-compatible coverage collection in Rust
+LibPerlRs::Cover - fast code coverage that writes a Devel::Cover database
 
 =head1 SYNOPSIS
 
+  # one program
   perl -MLibPerlRs::Cover script.pl
-  HARNESS_PERL_SWITCHES=-MLibPerlRs::Cover prove -l t
+
+  # a test suite
+  HARNESS_PERL_SWITCHES=-MLibPerlRs::Cover prove -l -r t
+
+  # then report with Devel::Cover's own command
   cover
+
+  # options follow "=", separated by commas, as with Devel::Cover
+  perl -MLibPerlRs::Cover=-db,my_db,-coverage,statement,subroutine script.pl
 
 =head1 DESCRIPTION
 
-Collects statement, subroutine, branch and condition coverage (and,
-when asked with C<-coverage>, pod and time) and writes it as a
-Devel::Cover 1.52 database, so that Devel::Cover's C<cover> command
-reports on it. An experiment; see the README next to this
+LibPerlRs::Cover collects statement, subroutine, branch and condition
+coverage of a Perl program (and, when asked, pod and time) and writes
+it in the database format of L<Devel::Cover> 1.52. It does not report:
+run Devel::Cover's L<cover> on the database for text, HTML and the
+other reports.
+
+It is written in Rust on top of
+L<libperl-rs|https://crates.io/crates/libperl-rs>. What it is for is
+speed. Under Devel::Cover most of the time of a test suite goes to
+work each process does once: loading Devel::Cover, and walking the
+symbol table and the op trees through L<B>. Here that walk is native
+code, and the parts that need Perl code (L<B::Deparse> for the text
+of branches and conditions, L<Pod::Coverage> for pod) run only in a
+process that meets a subroutine the database does not describe yet.
+On the test suite of Plack, 154 test files, this took 23 to 28
+seconds where Devel::Cover 1.52 took 92 and no coverage took 21.
+
+The results are meant to be those of Devel::Cover 1.52. Where they
+are not, see L</DIFFERENCES FROM Devel::Cover>.
+
+=head1 OPTIONS
+
+Options are given as with Devel::Cover: after C<=> on the command
+line, separated by commas, or in an environment variable (see
+L</ENVIRONMENT>).
+
+=over 4
+
+=item -db cover_db
+
+The directory of the database. Default: F<cover_db> in the directory
+the program starts in. Runs add to an existing database.
+
+=item -coverage criterion ...
+
+What to collect. The criteria are C<statement>, C<subroutine>,
+C<branch>, C<condition>, C<pod>, C<time>, C<default> and C<all>.
+
+Statement and subroutine coverage are always collected. The default
+adds branch and condition. C<-coverage statement,subroutine> leaves
+those two out, and the program then runs without the hooks on the
+logical operators. C<time> and C<pod> are collected only when named,
+or with C<all>.
+
+C<pod> needs L<Pod::Coverage>. When it is named and Pod::Coverage is
+not installed there is a warning; C<all> leaves pod out silently.
+Options for Pod::Coverage follow C<pod>, joined with C<->, as with
+Devel::Cover: C<-coverage pod-also_private-xx>.
+
+=item -silent 1
+
+Do not warn about options that are not supported.
+
+=item -blib 1
+
+Leave test files out of the report: files under F<t/>, files named
+F<*.t>, and F<test.pl>. Default: on when the directory the program
+starts in has a F<blib> directory.
+
+=item -inc dir ... / +inc dir ...
+
+Directories whose files are not reported on. The default is the
+directories of C<@INC>. C<+inc> adds to them, C<-inc> replaces them.
+A directory inside the one the program starts in is never left out:
+it is taken for code under test.
+
+=item -merge 1, -summary 0
+
+Accepted. Runs are always merged into the database, and there is no
+summary to print.
+
+=back
+
+Other options of Devel::Cover (C<-select>, C<-ignore>, C<-dir>,
+C<-merge 0>, ...) are not supported. They are ignored with a warning.
+
+=head1 ENVIRONMENT
+
+=over 4
+
+=item LIBPERLRS_COVER_OPTIONS
+
+=item DEVEL_COVER_OPTIONS
+
+More options, separated by commas, added after those given to
+C<import>. C<DEVEL_COVER_OPTIONS> is read only when
+C<LIBPERLRS_COVER_OPTIONS> is not set.
+
+=item DEVEL_COVER_DB_FORMAT
+
+C<Sereal> or C<JSON>: the format of the database files. The default
+is the one Devel::Cover chooses: Sereal when L<Sereal::Encoder> and
+L<Sereal::Decoder> are installed, else JSON. Neither module is
+loaded; the files are written by this module's own encoders.
+
+=item LIBPERLRS_COVER_TIMING
+
+When set, the time each phase took is printed to STDERR.
+
+=back
+
+=head1 DIFFERENCES FROM Devel::Cover
+
+Compared with Devel::Cover 1.52, on perl 5.42.
+
+Items 1 to 3 are what 1.52 does not report and this module does (the
+development version of Devel::Cover reports them too). Items 4 and 5
+are where what Devel::Cover itself does gets counted. Items 6 to 12
+are limits of this module.
+
+=over 4
+
+=item 1.
+
+Statements in a C<method> of the C<class> feature and in a C<my sub>.
+
+=item 2.
+
+Several anonymous subs on one line. 1.52 makes one entry of them,
+with the count of one of them, a different one from run to run. Here
+each has its entry.
+
+=item 3.
+
+Statements inside an operand of C<&&> or C<||>, as in
+C<$x || do { ... }> and C<$c || grep { ... } @list>.
+
+=item 4.
+
+Subs called because Devel::Cover loads its modules or looks at a
+value: an C<@INC> hook, an overloaded C<bool>. Here they are called
+as often as without coverage.
+
+=item 5.
+
+Calls of an overloaded C<bool> (or of C<""> standing in for it) made
+to learn the value of a condition. 1.52 asks for the truth of the
+operands of C<&&> and the like itself, so the overload runs more
+often, and for a class without C<bool> and with C<< fallback => 0 >>
+the program dies. Here the overload runs as often as without
+coverage. The price: when an object with overloading is the right
+operand of C<&&>, C<||> or C<//> and the value is passed on without
+being tested (C<my $x = $a || $obj>), it is counted as true, as in
+the development version of Devel::Cover. When the next op tests the
+value (C<if ($a || $obj)>) that result is used and the count is
+exact.
+
+=item 6.
+
+A file loaded by a relative name after the program changed its
+working directory is reported only when it is found from the
+directory the program started in or the one it ends in.
+
+=item 7.
+
+A directory outside the project given with C<-I> is not reported on.
+(1.52 leaves out only the C<@INC> perl was built with.)
+
+=item 8.
+
+B<A database written by Devel::Cover and one written by this module
+cannot be mixed.> The two number the parts of a file differently. Use
+a database with this module only.
+
+=item 9.
+
+One database is for runs that collect branch and condition coverage,
+or for runs that do not; the same for pod, and for the options given
+to pod. A run with other criteria stops with an error and writes
+nothing. Delete the database to change criteria.
+
+=item 10.
+
+A branch or condition placed in another file by C<#line> is not
+reported when no statement of its sub is in that file.
+
+=item 11.
+
+Pod coverage of a sub is kept in the database for as long as the
+content of its file stays the same. When the pod is in another file
+(C<pod_from>, or the parent classes that
+L<Pod::Coverage::CountParents> counts), a change to that file alone
+is not seen until the database is deleted.
+
+=item 12.
+
+Time is the time from one statement to the next, all of it. 1.52
+leaves out the time spent in files that are not reported on.
+
+=back
+
+=head1 LIMITATIONS
+
+=over 4
+
+=item *
+
+Tested on Linux with perl 5.42 built with threads. Other platforms,
+other versions of perl and perl without threads are untested, as are
+programs that start threads.
+
+=item *
+
+The top-level statements of a file loaded with C<require> are not
+reported. Devel::Cover 1.52 does not report them either.
+
+=item *
+
+Building needs a Rust toolchain (C<cargo>). See the README of the
 distribution.
+
+=back
+
+=head1 SEE ALSO
+
+L<Devel::Cover>, whose database format, criteria and reports these
+are, and L<cover>.
+
+L<https://github.com/hkoba/perl-LibPerlRs-Cover> has the source, the
+measurements against Devel::Cover and notes on how this module works.
+
+L<https://github.com/hkoba/libperl-rs>
+
+=head1 AUTHOR
+
+Kobayasi, Hiroaki (hkoba)
+
+=head1 LICENSE
+
+Copyright (C) 2026 Kobayasi, Hiroaki.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+Parts of L<LibPerlRs::Cover::Deparse> and L<LibPerlRs::Cover::Pod>
+follow code of Devel::Cover, copyright Paul Johnson, which is under
+the same terms.
 
 =cut
