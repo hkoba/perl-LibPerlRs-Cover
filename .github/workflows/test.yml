@@ -78,6 +78,18 @@ jobs:
         cover -report text $RUNNER_TEMP/cover_db | tee $RUNNER_TEMP/report.txt
         grep -q '^bench/hot.pl  *100.0' $RUNNER_TEMP/report.txt
 
+    # "make install" copies what "make" built and does not build:
+    # under "sudo make install" cargo would run as root.
+    - name: Install does not build
+      run: |
+        set -o pipefail
+        make install DESTDIR=$RUNNER_TEMP/dest 2>&1 | tee $RUNNER_TEMP/install.txt
+        if grep -E 'cargo|Compiling' $RUNNER_TEMP/install.txt >/dev/null; then
+          echo "make install ran the build" >&2
+          exit 1
+        fi
+        find $RUNNER_TEMP/dest -name Cover.so | grep -q .
+
     # The distribution builds and passes its tests from the files
     # MANIFEST lists, and MANIFEST lists every file it should.
     - name: Distribution

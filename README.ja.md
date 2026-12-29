@@ -65,6 +65,8 @@ make install
 ```
 
 `make` が `cargo build --release` を実行し、共有ライブラリを perl が探す場所に置く。
+`make install` は `make` が作ったものをコピーするだけなので、`sudo make install` で cargo が
+root として走ることはない。
 
 `perl Makefile.PL` はこれらの要件を調べ、足りないものがあれば Makefile を書かない。OS、共有
 libperl、libclang の検査は推測なので、`LIBPERLRS_COVER_FORCE=1 perl Makefile.PL` で飛ばせる。

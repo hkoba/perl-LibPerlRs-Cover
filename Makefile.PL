@@ -149,9 +149,14 @@ WriteMakefile(
     },
 );
 
+# MY:: overrides. SUPER:: is resolved relative to the package at compile
+# time, so these are defined inside a package MY block.
+package MY;
+
 # Same recipe as libperl-rs/xs-demo-cpan: cargo builds the shared
 # object, builder/cargo-build.pl puts it under blib/arch/auto/.
-sub MY::postamble {
+# The rule is FORCEd: whether the object is fresh is for cargo to say.
+sub postamble {
     return sprintf <<'MAKE', $cargo;
 CARGO   = %s
 RUST_XS = $(INST_ARCHAUTODIR)/$(BASEEXT).$(DLEXT)
@@ -162,5 +167,31 @@ pure_all :: $(RUST_XS)
 
 $(RUST_XS) : $(INST_ARCHAUTODIR)$(DFSEP).exists FORCE
 	CARGO=$(CARGO) $(FULLPERLRUN) builder/cargo-build.pl $(RUST_XS) $(CARGO_BUILD_FLAGS)
+
+# What "make install" needs in place of "all" (see MY::install): blib
+# as "make" leaves it.
+blib_ready ::
+	$(NOECHO) sh -c 'test -f $(RUST_XS) && test -f pm_to_blib || \
+	  { echo "*** Nothing built to install. Run \"make\" (and \"make test\") first." >&2; exit 1; }'
+
+.PHONY: blib_ready
 MAKE
+}
+
+# "make install" must not build. EUMM makes the install targets depend
+# on "all", and "all" always runs cargo here. Under "sudo make install"
+# that is cargo as root: another CARGO_HOME, so a build from nothing,
+# and files owned by root left under target/. So the install targets
+# depend on blib_ready instead, which only checks that "make" was run.
+sub install {
+    my $self = shift;
+    my $section = $self->SUPER::install(@_);
+    my $pure = $section =~ s/^(pure_(?:perl|site|vendor)_install ::) all\b/$1 blib_ready/mg;
+    my $doc  = $section =~ s/^(doc_(?:perl|site|vendor)_install ::) all\b/$1/mg;
+    unless ($pure == 3 and $doc == 3) {
+        warn "Makefile.PL: the install targets of this ExtUtils::MakeMaker ",
+            "($ExtUtils::MakeMaker::VERSION) are not as expected;\n",
+            "\"make install\" may run cargo again. Run it as the user who ran \"make\".\n";
+    }
+    return $section;
 }

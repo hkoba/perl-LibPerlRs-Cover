@@ -65,6 +65,7 @@ make install
 ```
 
 `make` runs `cargo build --release` and puts the shared library where perl looks for it.
+`make install` only copies what `make` built, so `sudo make install` does not run cargo as root.
 
 `perl Makefile.PL` checks these requirements and writes no Makefile when one is missing. The
 checks for the operating system, the shared libperl and libclang are guesses:
