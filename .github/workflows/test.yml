@@ -80,5 +80,8 @@ jobs:
       if: ${{ !matrix.experimental }}
       run: |
         make distcheck 2>&1 | tee $RUNNER_TEMP/distcheck.txt
-        ! grep -E 'Not in MANIFEST|No such file' $RUNNER_TEMP/distcheck.txt
+        if grep -E 'Not in MANIFEST|No such file' $RUNNER_TEMP/distcheck.txt >/dev/null; then
+          echo '::error::MANIFEST does not match the files of the distribution'
+          exit 1
+        fi
         make disttest
