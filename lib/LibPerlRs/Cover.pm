@@ -4,7 +4,7 @@ package LibPerlRs::Cover;
 # by every test process. (strict is small, and a test loads it anyway.)
 use strict;
 
-our $VERSION = '0.01_01';
+our $VERSION = '0.01_02';
 
 # Nothing done here may leave its errno behind: perl makes the exit
 # status of a program that dies from it (255 when it is 0). So $! is
