@@ -13,7 +13,7 @@ emulate -L zsh
 coverage=${COVERAGE:-statement,subroutine,branch,condition}
 
 here=${0:A:h}
-blib=$here/../fastcover/blib
+blib=$here/../blib
 corpus=${1:?corpus dir}; work=${2:?work dir}; shift 2
 mkdir -p $work
 work=${work:A}

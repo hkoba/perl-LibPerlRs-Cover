@@ -1,0 +1,22 @@
+# Version control and build output
+^\.git/
+^\.gitignore$
+^target/
+^blib/
+^pm_to_blib$
+^Makefile$
+^Makefile\.old$
+^MYMETA\.
+^MANIFEST\.SKIP$
+^MANIFEST\.bak$
+\.tar\.gz$
+^LibPerlRs-Cover-
+
+# Development only: comparison against Devel::Cover, benchmarks
+^tools/
+^bench/
+
+# Editor and backup files
+~$
+\.bak$
+\.swp$

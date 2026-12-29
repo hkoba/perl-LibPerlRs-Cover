@@ -247,14 +247,14 @@ branch / condition で `libperl_sys` を直接使っていた箇所は、0.4.10 
 ```sh
 # Devel::Cover のテスト用スクリプトでの突き合わせ (CORPUS/tests/ に Devel::Cover の tests/ を置く)。
 # statement, subroutine, branch, condition を比べる
-zsh ../tools/diff-corpus.zsh CORPUS WORK
+zsh tools/diff-corpus.zsh CORPUS WORK
 # pod も比べる
-COVERAGE=statement,subroutine,branch,condition,pod zsh ../tools/diff-corpus.zsh CORPUS WORK
+COVERAGE=statement,subroutine,branch,condition,pod zsh tools/diff-corpus.zsh CORPUS WORK
 
 # 実プロジェクト
 HARNESS_PERL_SWITCHES="-MDevel::Cover=-db,/tmp/dc,-coverage,statement,subroutine,branch,condition" prove -l -r t
 HARNESS_PERL_SWITCHES="-MLibPerlRs::Cover=-db,/tmp/rs" prove -l -r t
-perl ../tools/dump-db.pl /tmp/dc > dc.dump    # runs をマージするので、db のコピーに対して行う
-perl ../tools/dump-db.pl /tmp/rs > rs.dump
+perl tools/dump-db.pl /tmp/dc > dc.dump    # runs をマージするので、db のコピーに対して行う
+perl tools/dump-db.pl /tmp/rs > rs.dump
 diff dc.dump rs.dump
 ```
