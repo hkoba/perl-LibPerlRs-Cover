@@ -1,8 +1,9 @@
 package LibPerlRs::Cover;
 
-# No module but strict is loaded here: everything loaded is paid for
-# by every test process. (strict is small, and a test loads it anyway.)
+# No module but strict and warnings is loaded here: everything loaded
+# is paid for by every test process. (A test loads these two anyway.)
 use strict;
+use warnings;
 
 our $VERSION = '0.01_02';
 
