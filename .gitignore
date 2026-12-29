@@ -10,3 +10,4 @@ MANIFEST.bak
 META.yml
 META.json
 .releaserc
+cover_db/
