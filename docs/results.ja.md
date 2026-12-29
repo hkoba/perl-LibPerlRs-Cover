@@ -90,6 +90,8 @@ DynaLoader に落ち、起動が約 6ms 遅くなるので、時間の計測は 
 zsh tools/diff-corpus.zsh CORPUS WORK
 # pod も比べる
 COVERAGE=statement,subroutine,branch,condition,pod zsh tools/diff-corpus.zsh CORPUS WORK
+# 既知の差の一覧に無いスクリプトで差が出たら失敗にする (CI で実行しているもの)
+KNOWN=tools/corpus-known.txt COVERAGE=statement,subroutine,branch,condition,pod zsh tools/diff-corpus.zsh CORPUS WORK
 
 # 実プロジェクト
 HARNESS_PERL_SWITCHES="-MDevel::Cover=-db,/tmp/dc,-coverage,statement,subroutine,branch,condition" prove -l -r t

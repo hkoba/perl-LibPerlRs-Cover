@@ -1,0 +1,25 @@
+# Scripts of Devel::Cover's tests/ whose databases are known to differ
+# between Devel::Cover 1.52 and LibPerlRs::Cover, with statement,
+# subroutine, branch, condition and pod coverage on perl 5.42.
+# diff-corpus.zsh, given this file as KNOWN, fails on any other.
+#
+#   script   why (the numbers are those of "DIFFERENCES FROM
+#            Devel::Cover" in the POD of LibPerlRs::Cover)
+
+anon_line            2: the result of 1.52 changes from run to run
+class38              1: method of the class feature
+class40              1
+class42              1
+module_class         1
+dor_operand          3: statements inside an operand
+module_require       3
+scalar_right         3
+inc_sub              4: @INC hook called by Devel::Cover's own loading
+cond_expr_overload   5: overloaded bool called by 1.52 to learn the value
+cond_left_overload   5
+cond_right_overload  5
+overload_bool2       5
+cond_overload        5: dies under 1.52 (no bool, fallback => 0)
+delete_package       1.52 writes an empty db when pod is collected (GH-313)
+exec_die             replaces an internal function of Devel::Cover
+multiconcat          does not finish under 1.52

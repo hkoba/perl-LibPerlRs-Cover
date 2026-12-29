@@ -104,6 +104,8 @@ module installed.
 zsh tools/diff-corpus.zsh CORPUS WORK
 # with pod too
 COVERAGE=statement,subroutine,branch,condition,pod zsh tools/diff-corpus.zsh CORPUS WORK
+# fail when a script outside the list of known differences differs (what CI runs)
+KNOWN=tools/corpus-known.txt COVERAGE=statement,subroutine,branch,condition,pod zsh tools/diff-corpus.zsh CORPUS WORK
 
 # A real project
 HARNESS_PERL_SWITCHES="-MDevel::Cover=-db,/tmp/dc,-coverage,statement,subroutine,branch,condition" prove -l -r t

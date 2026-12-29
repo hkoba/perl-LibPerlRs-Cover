@@ -89,3 +89,94 @@ jobs:
           exit 1
         fi
         make disttest
+
+  # Devel::Cover's own test scripts under Devel::Cover 1.52 and under
+  # this module: the two databases must say the same, except for the
+  # scripts listed in tools/corpus-known.txt.
+  corpus:
+    name: corpus, perl ${{ matrix.perl-version }}${{ matrix.experimental && ' (untested)' || '' }}
+    runs-on: ubuntu-24.04
+    continue-on-error: ${{ matrix.experimental }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { perl-version: '5.42', experimental: false }
+          # Never compared yet. corpus-known.txt is the list for 5.42.
+          - { perl-version: '5.40', experimental: true }
+          - { perl-version: '5.38', experimental: true }
+          - { perl-version: '5.36', experimental: true }
+          - { perl-version: '5.34', experimental: true }
+          - { perl-version: '5.32', experimental: true }
+
+    steps:
+    - uses: actions/checkout@v6
+
+    # The scripts: tests/ of Devel::Cover, at the commit the list of
+    # known differences was made with.
+    - uses: actions/checkout@v6
+      with:
+        repository: pjcj/Devel--Cover
+        ref: e91cbab829a38a4182d351a3b36da5a94cb71855
+        path: devel-cover
+
+    - uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        rustflags: ''
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y llvm-dev libclang-dev clang libnsl-dev libc6-dev build-essential zsh
+
+    - name: Set up Perl ${{ matrix.perl-version }}
+      uses: shogo82148/actions-setup-perl@v1
+      with:
+        perl-version: ${{ matrix.perl-version }}
+        multi-thread: true
+        install-modules-with: cpanm
+        install-modules: |
+          Pod::Coverage
+          Devel::Cover@1.52
+
+    - name: Show the perl
+      run: |
+        perl -V:version -V:usethreads -V:useshrplib -V:archname
+        perl -MDevel::Cover -e 'print "Devel::Cover $Devel::Cover::VERSION\n"'
+      working-directory: ${{ runner.temp }}
+
+    - name: Build
+      run: |
+        perl Makefile.PL
+        make
+
+    - name: Compare
+      run: |
+        set -o pipefail
+        mkdir -p $RUNNER_TEMP/corpus
+        cp -r devel-cover/tests $RUNNER_TEMP/corpus/tests
+        KNOWN=$PWD/tools/corpus-known.txt \
+        COVERAGE=statement,subroutine,branch,condition,pod \
+          zsh tools/diff-corpus.zsh $RUNNER_TEMP/corpus $RUNNER_TEMP/work | tee $RUNNER_TEMP/corpus.log
+
+    # What differed, to read without running it again.
+    - name: Collect the differences
+      if: ${{ always() }}
+      run: |
+        cd $RUNNER_TEMP
+        mkdir -p result
+        cp corpus.log result/ || true
+        for d in work/*/; do
+          s=$(basename $d)
+          if [ -s $d/diff ]; then cp $d/diff result/$s.diff; fi
+          for f in dc.err rs.err dc.dump.err rs.dump.err; do
+            if [ -s $d/$f ]; then cp $d/$f result/$s.$f; fi
+          done
+        done
+
+    - uses: actions/upload-artifact@v7
+      if: ${{ always() }}
+      with:
+        name: corpus-${{ matrix.perl-version }}
+        path: ${{ runner.temp }}/result
