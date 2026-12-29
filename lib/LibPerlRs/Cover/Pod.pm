@@ -5,6 +5,11 @@ package LibPerlRs::Cover::Pod;
 # criterion when Pod::Coverage has it among the covered or the
 # uncovered symbols of its package.
 #
+# The code taken from Devel::Cover is
+#   Copyright 2001-2026, Paul Johnson (paul@pjcj.net)
+# and, like the rest of this file, is licensed under the same terms
+# as Perl itself. See the LICENSE file of this distribution.
+#
 # Loaded only by a process that meets a sub the database does not
 # describe yet.
 

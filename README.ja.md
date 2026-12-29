@@ -111,6 +111,7 @@ perl -MLibPerlRs::Cover=-coverage,statement,subroutine,pod-also_private-xx ...
 Copyright (C) 2026 Kobayasi, Hiroaki.
 
 このライブラリはフリーソフトウェアであり、Perl 本体と同じ条件で再配布・変更できる。
+全文は [LICENSE](LICENSE)。
 
 `LibPerlRs::Cover::Deparse` と `LibPerlRs::Cover::Pod` は Devel::Cover (Paul Johnson 氏の著作物、
 同じ条件) のコードに沿って書いてある。

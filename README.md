@@ -113,7 +113,7 @@ They are for development and are not installed.
 Copyright (C) 2026 Kobayasi, Hiroaki.
 
 This library is free software; you can redistribute it and/or modify it under the same terms as
-Perl itself.
+Perl itself. See [LICENSE](LICENSE).
 
 `LibPerlRs::Cover::Deparse` and `LibPerlRs::Cover::Pod` follow code of Devel::Cover, copyright
 Paul Johnson, which is under the same terms.

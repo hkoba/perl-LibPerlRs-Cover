@@ -15,6 +15,11 @@ package LibPerlRs::Cover::Deparse;
 # taken out: it only says which op is a branch or a condition, at
 # which statement, with which text. The XS side has the counts.
 #
+# The code taken from Devel::Cover is
+#   Copyright 2001-2026, Paul Johnson (paul@pjcj.net)
+# and, like the rest of this file, is licensed under the same terms
+# as Perl itself. See the LICENSE file of this distribution.
+#
 # Loaded only by a process that meets a sub the database does not
 # describe yet.
 
