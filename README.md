@@ -50,8 +50,9 @@ You need:
   those of Devel::Cover 1.52 on Devel::Cover's own test scripts. The Plack measurements above
   were made on 5.42 with threads only. Other platforms have not been tested.
   The perl must have a shared libperl (`perl -V:useshrplib` says `true`), as the perls of Linux
-  distributions do. A perl built from source without `-Duseshrplib` fails at the link step.
-- A Rust toolchain (`cargo`, edition 2024) and LLVM with libclang, which libperl-rs needs for
+  distributions do. A perl built from source without `-Duseshrplib` fails at the link step, so
+  `perl Makefile.PL` stops there without writing a Makefile.
+- A Rust toolchain (`cargo` 1.88 or later) and LLVM with libclang, which libperl-rs needs for
   `bindgen`.
 - Devel::Cover, for the `cover` command. Collecting does not load it.
 - Optionally Pod::Coverage, for pod coverage.
@@ -64,6 +65,10 @@ make install
 ```
 
 `make` runs `cargo build --release` and puts the shared library where perl looks for it.
+
+`perl Makefile.PL` checks these requirements and writes no Makefile when one is missing. The
+checks for the operating system, the shared libperl and libclang are guesses:
+`LIBPERLRS_COVER_FORCE=1 perl Makefile.PL` skips them.
 
 ## Usage
 

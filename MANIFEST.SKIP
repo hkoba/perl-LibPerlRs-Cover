@@ -22,3 +22,8 @@
 ~$
 \.bak$
 \.swp$
+
+# Release procedure
+^publish\.tcl$
+\.releaserc$
+^\.claude/

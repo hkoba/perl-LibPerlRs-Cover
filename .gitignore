@@ -7,3 +7,6 @@ MYMETA.*
 *.tar.gz
 LibPerlRs-Cover-*/
 MANIFEST.bak
+META.yml
+META.json
+.releaserc

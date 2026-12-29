@@ -50,8 +50,9 @@ condition を取った場合 (perl 5.42.3、Linux x86_64):
   だけで行った。Linux 以外は確認していない。
   libperl が共有ライブラリの perl であること (`perl -V:useshrplib` が `true`)。Linux の
   ディストリビューションの perl はそうなっている。`-Duseshrplib` を付けずにソースから
-  ビルドした perl では、リンクの段階で失敗する。
-- Rust のツールチェーン (`cargo`、edition 2024) と、libperl-rs が `bindgen` に使う LLVM と
+  ビルドした perl ではリンクの段階で失敗するので、`perl Makefile.PL` が Makefile を
+  書かずに止まる。
+- Rust のツールチェーン (`cargo` 1.88 以降) と、libperl-rs が `bindgen` に使う LLVM と
   libclang。
 - `cover` コマンドのための Devel::Cover。収集のときには読み込まない。
 - pod カバレッジを取るなら Pod::Coverage。
@@ -64,6 +65,9 @@ make install
 ```
 
 `make` が `cargo build --release` を実行し、共有ライブラリを perl が探す場所に置く。
+
+`perl Makefile.PL` はこれらの要件を調べ、足りないものがあれば Makefile を書かない。OS、共有
+libperl、libclang の検査は推測なので、`LIBPERLRS_COVER_FORCE=1 perl Makefile.PL` で飛ばせる。
 
 ## 使い方
 
