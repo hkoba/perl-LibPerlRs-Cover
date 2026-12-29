@@ -44,6 +44,8 @@ measurements and the comparison.
 You need:
 
 - perl 5.42 built with threads, on Linux. Nothing else has been tested yet.
+  The perl must have a shared libperl (`perl -V:useshrplib` says `true`), as the perls of Linux
+  distributions do. A perl built from source without `-Duseshrplib` fails at the link step.
 - A Rust toolchain (`cargo`, edition 2024) and LLVM with libclang, which libperl-rs needs for
   `bindgen`.
 - Devel::Cover, for the `cover` command. Collecting does not load it.

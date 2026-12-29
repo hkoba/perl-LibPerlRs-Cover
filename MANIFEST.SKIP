@@ -1,6 +1,7 @@
 # Version control and build output
 ^\.git/
 ^\.gitignore$
+^\.github/
 ^target/
 ^blib/
 ^pm_to_blib$

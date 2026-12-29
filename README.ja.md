@@ -43,6 +43,9 @@ condition を取った場合 (perl 5.42.3、Linux x86_64):
 必要なもの:
 
 - スレッド付きでビルドした perl 5.42 (Linux)。それ以外はまだ確認していない。
+  libperl が共有ライブラリの perl であること (`perl -V:useshrplib` が `true`)。Linux の
+  ディストリビューションの perl はそうなっている。`-Duseshrplib` を付けずにソースから
+  ビルドした perl では、リンクの段階で失敗する。
 - Rust のツールチェーン (`cargo`、edition 2024) と、libperl-rs が `bindgen` に使う LLVM と
   libclang。
 - `cover` コマンドのための Devel::Cover。収集のときには読み込まない。
