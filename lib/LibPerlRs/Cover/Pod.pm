@@ -18,7 +18,7 @@ use warnings;
 
 use B ();
 
-our $VERSION = '0.01';
+our $VERSION = '0.01_01';
 
 my %Pod;  # package => Pod::Coverage object, or 0
 

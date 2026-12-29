@@ -9,15 +9,19 @@
 #   -step LIST  run only these steps. Steps 1-5 touch nothing outside this
 #               directory, so `./publish.tcl -step '1 2 3 4 5'` is a full
 #               rehearsal; step 6 uploads and step 7 tags and pushes.
+#               Step 0 edits files: see below.
 #
-# The version is NOT bumped here. Before running, by hand:
-#   - set $VERSION in lib/LibPerlRs/Cover.pm and in Deparse.pm, Ignore.pm
-#     and Pod.pm under lib/LibPerlRs/Cover/
+# The version is bumped by hand, in one place. Before the release:
+#   - set $VERSION in lib/LibPerlRs/Cover.pm
 #     (a developer release has an underscore: 0.01_01; the stable release
 #     after 0.01_01 is 0.02, since 0.01_01 sorts above 0.01)
 #   - put that version, with the date, at the top of Changes
 #     (e.g. "0.01  2027-01-05"; step 2 fails on an entry without a date)
+#   - `./publish.tcl -step 0` gives the other modules, those under
+#     lib/LibPerlRs/Cover/, the version of Cover.pm
 #   - commit
+# A run of all steps does step 0 too, and stops after it when it had
+# to change a file: commit and run again.
 #
 # What is specific to this distribution:
 #
@@ -119,12 +123,35 @@ set ::perl       [expr {[info exists ::env(PERL)] ? $::env(PERL) : "perl"}]
 set ::distName   LibPerlRs-Cover
 set ::version    [readModuleVersion lib/LibPerlRs/Cover.pm]
 set ::tag        v$::version
+# The modules that take their version from Cover.pm
+set ::otherModules [lsort [glob lib/LibPerlRs/Cover/*.pm]]
 set ::tarball    $::distName-$::version.tar.gz
 set ::isDev      [string match *_* $::version]
 set ::lastTag    [=RUN git tag -l v* --sort=-v:refname | head -1]
 
 puts "# $::distName $::version ([expr {$::isDev ? {developer release} : {stable release}}],\
  previous tag: [expr {$::lastTag eq {} ? {none} : $::lastTag}])"
+
+STEP 0 "give the other modules the version of Cover.pm" {
+    set changed {}
+    foreach pm $::otherModules {
+        set v [readModuleVersion $pm]
+        if {$v eq $::version} continue
+        puts "# $pm: $v -> $::version"
+        # Only the first "our $VERSION = '...';" line, the one that
+        # readModuleVersion reads.
+        RUN $::perl -pi -e {
+            BEGIN { $new = shift }
+            !$done and s/^our \$VERSION = '[^']+';/our \$VERSION = '$new';/ and $done = 1;
+        } $::version $pm
+        lappend changed $pm
+    }
+    if {$changed eq ""} {
+        puts "# nothing to change"
+    } elseif {$::opts(step) eq "" && !$::opts(n)} {
+        error "the version was set in: $changed\ncommit, and run again"
+    }
+}
 
 STEP 1 "preconditions (clean tree / main / up to date / tag is new)" {
     if {[=RUN git status --porcelain --untracked-files=no] ne ""} {
@@ -142,13 +169,12 @@ STEP 1 "preconditions (clean tree / main / up to date / tag is new)" {
     }
 }
 
-STEP 2 "version consistency (Cover.pm / Deparse.pm / Ignore.pm / Pod.pm / Changes)" {
-    foreach pm {lib/LibPerlRs/Cover/Deparse.pm lib/LibPerlRs/Cover/Ignore.pm
-                lib/LibPerlRs/Cover/Pod.pm} {
+STEP 2 "version consistency (Cover.pm / the other modules / Changes)" {
+    foreach pm $::otherModules {
         set v [readModuleVersion $pm]
         if {$v ne $::version} {
             error "$pm has version $v,\
- lib/LibPerlRs/Cover.pm has $::version"
+ lib/LibPerlRs/Cover.pm has $::version (./publish.tcl -step 0 sets it)"
         }
     }
     set changesVersion [readChangesVersion Changes]
