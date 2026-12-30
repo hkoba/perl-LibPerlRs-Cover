@@ -10,7 +10,7 @@ package LibPerlRs::Cover::Ignore;
 use strict;
 use warnings;
 
-our $VERSION = '0.01_02';
+our $VERSION = '0.02';
 
 my @Ignore;
 
