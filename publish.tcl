@@ -9,19 +9,24 @@
 #   -step LIST  run only these steps. Steps 1-5 touch nothing outside this
 #               directory, so `./publish.tcl -step '1 2 3 4 5'` is a full
 #               rehearsal; step 6 uploads and step 7 tags and pushes.
-#               Step 0 edits files: see below.
+#               Step 0 edits files and commits: see below.
 #
 # The version is bumped by hand, in one place. Before the release:
 #   - set $VERSION in lib/LibPerlRs/Cover.pm
 #     (a developer release has an underscore: 0.01_01; the stable release
 #     after 0.01_01 is 0.02, since 0.01_01 sorts above 0.01)
-#   - put that version, with the date, at the top of Changes
-#     (e.g. "0.01  2027-01-05"; step 2 fails on an entry without a date)
-#   - `./publish.tcl -step 0` gives the other modules, those under
-#     lib/LibPerlRs/Cover/, the version of Cover.pm
-#   - commit
-# A run of all steps does step 0 too, and stops after it when it had
-# to change a file: commit and run again.
+#   - put that version at the top of Changes, with what changed
+#     (the date may be left out: "0.03" alone on the line)
+# and run this script, with these two files not committed, or committed.
+# Step 0 then
+#   - stops if the tag of that version exists (bump the version),
+#   - gives the other modules, those under lib/LibPerlRs/Cover/, the
+#     version of Cover.pm,
+#   - puts today's date on the first entry of Changes if it has none,
+#   - commits these files as "Bump LibPerlRs-Cover to <version>".
+# It stops, before it edits, if any other file has changes that are
+# not committed. When there is nothing to change it does nothing, so
+# a run that failed in a later step can be run again.
 #
 # What is specific to this distribution:
 #
@@ -82,14 +87,6 @@ proc readChangesVersion {fn} {
     } $fn
 }
 
-# Whether the first entry of Changes carries a date
-proc readChangesHasDate {fn} {
-    =RUN $::perl -nle {
-        /^\d\S*(.*)/ and print $1 =~ /^\s+\d{4}-\d\d-\d\d\b/ ? 1 : 0 and ++$ok and last;
-        END {exit 1 if not $ok}
-    } $fn
-}
-
 proc confirm {msg} {
     if {$::opts(yes) || $::opts(n)} { return 1 }
     puts -nonewline "$msg \[y/N] "
@@ -132,8 +129,72 @@ set ::lastTag    [=RUN git tag -l v* --sort=-v:refname | head -1]
 puts "# $::distName $::version ([expr {$::isDev ? {developer release} : {stable release}}],\
  previous tag: [expr {$::lastTag eq {} ? {none} : $::lastTag}])"
 
-STEP 0 "give the other modules the version of Cover.pm" {
-    set changed {}
+# The first entry of Changes: {line-number version rest-of-line}
+proc readChangesEntry {fn} {
+    set fh [open $fn]
+    set lines [split [read $fh] \n]
+    close $fh
+    set i 0
+    foreach line $lines {
+        if {[regexp {^(\d\S*)(.*)$} $line -> version rest]} {
+            return [list $i $version $rest]
+        }
+        incr i
+    }
+    error "$fn has no entry"
+}
+
+proc setChangesDate {fn lineNo version date} {
+    set fh [open $fn]
+    set lines [split [read $fh] \n]
+    close $fh
+    lset lines $lineNo "$version\t$date"
+    set fh [open $fn w]
+    puts -nonewline $fh [join $lines \n]
+    close $fh
+}
+
+# Set in a dry run when step 0 has something to change: steps 1 and 2
+# would fail on what step 0 did not do.
+set ::dryPending 0
+
+STEP 0 "bump (tag is new / the other modules / date in Changes / commit)" {
+    if {[=RUN git branch --show-current] ne "main"} {
+        error "not on the main branch"
+    }
+    RUN git fetch --tags origin
+    if {[=RUN git rev-list --count "HEAD..@{u}"] != 0} {
+        error "main is behind its upstream: git pull first"
+    }
+    if {[=RUN git tag -l $::tag] ne ""} {
+        error "tag $::tag exists already: bump \$VERSION in\
+ lib/LibPerlRs/Cover.pm by hand (a PAUSE file name cannot be reused)"
+    }
+
+    # Only these go into the commit. Any other change stops the run
+    # before a file is edited.
+    set bumpFiles [list lib/LibPerlRs/Cover.pm {*}$::otherModules Changes]
+    set dirty {}
+    foreach line [split [=RUN git status --porcelain --untracked-files=no] \n] {
+        if {$line eq ""} continue
+        set fn [string range $line 3 end]
+        if {$fn ni $bumpFiles} {
+            error "$fn has changes that are not committed (commit it first)"
+        }
+        lappend dirty $fn
+    }
+
+    lassign [readChangesEntry Changes] lineNo changesVersion rest
+    if {$changesVersion ne $::version} {
+        error "the first entry of Changes is $changesVersion, not $::version:\
+ write the entry of $::version"
+    }
+    set hasDate [regexp {^\s+\d{4}-\d\d-\d\d\M} $rest]
+    if {!$hasDate && [string trim $rest] ne ""} {
+        error "the first entry of Changes has \"[string trim $rest]\"\
+ after the version, which is not a date (yyyy-mm-dd)"
+    }
+
     foreach pm $::otherModules {
         set v [readModuleVersion $pm]
         if {$v eq $::version} continue
@@ -144,17 +205,29 @@ STEP 0 "give the other modules the version of Cover.pm" {
             BEGIN { $new = shift }
             !$done and s/^our \$VERSION = '[^']+';/our \$VERSION = '$new';/ and $done = 1;
         } $::version $pm
-        lappend changed $pm
+        if {$pm ni $dirty} { lappend dirty $pm }
     }
-    if {$changed eq ""} {
+
+    if {!$hasDate} {
+        set today [clock format [clock seconds] -format %Y-%m-%d]
+        puts "# Changes: $::version gets the date $today"
+        ** setChangesDate Changes $lineNo $::version $today
+        if {"Changes" ni $dirty} { lappend dirty Changes }
+    }
+
+    if {$dirty eq ""} {
         puts "# nothing to change"
-    } elseif {$::opts(step) eq "" && !$::opts(n)} {
-        error "the version was set in: $changed\ncommit, and run again"
+    } else {
+        RUN git add -- {*}$dirty
+        RUN git commit -m "Bump $::distName to $::version" -- {*}$dirty
+        if {$::opts(n)} { set ::dryPending 1 }
     }
 }
 
 STEP 1 "preconditions (clean tree / main / up to date / tag is new)" {
-    if {[=RUN git status --porcelain --untracked-files=no] ne ""} {
+    if {$::dryPending} {
+        puts "# (dry run: the changes of step 0 are not committed)"
+    } elseif {[=RUN git status --porcelain --untracked-files=no] ne ""} {
         error "the working tree is not clean (commit first)"
     }
     if {[=RUN git branch --show-current] ne "main"} {
@@ -170,21 +243,25 @@ STEP 1 "preconditions (clean tree / main / up to date / tag is new)" {
 }
 
 STEP 2 "version consistency (Cover.pm / the other modules / Changes)" {
-    foreach pm $::otherModules {
-        set v [readModuleVersion $pm]
-        if {$v ne $::version} {
-            error "$pm has version $v,\
- lib/LibPerlRs/Cover.pm has $::version (./publish.tcl -step 0 sets it)"
+    if {$::dryPending} {
+        puts "# (dry run: step 0 would set these)"
+    } else {
+        foreach pm $::otherModules {
+            set v [readModuleVersion $pm]
+            if {$v ne $::version} {
+                error "$pm has version $v,\
+ lib/LibPerlRs/Cover.pm has $::version (step 0 sets it)"
+            }
         }
+        set changesVersion [readChangesVersion Changes]
+        if {$changesVersion ne $::version} {
+            error "the first entry of Changes is $changesVersion, not $::version"
+        }
+        if {![regexp {^\s+\d{4}-\d\d-\d\d\M} [lindex [readChangesEntry Changes] 2]]} {
+            error "the first entry of Changes has no date (yyyy-mm-dd)"
+        }
+        puts "# version $::version OK"
     }
-    set changesVersion [readChangesVersion Changes]
-    if {$changesVersion ne $::version} {
-        error "the first entry of Changes is $changesVersion, not $::version"
-    }
-    if {![readChangesHasDate Changes]} {
-        error "the first entry of Changes has no date (yyyy-mm-dd)"
-    }
-    puts "# version $::version OK"
 }
 
 STEP 3 "MANIFEST matches the tree" {
