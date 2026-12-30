@@ -5,7 +5,7 @@ package LibPerlRs::Cover;
 use strict;
 use warnings;
 
-our $VERSION = '0.02';
+our $VERSION = '0.03';
 
 # Nothing done here may leave its errno behind: perl makes the exit
 # status of a program that dies from it (255 when it is 0). So $! is

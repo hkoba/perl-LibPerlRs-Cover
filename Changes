@@ -1,6 +1,6 @@
 Revision history for LibPerlRs-Cover
 
-0.03
+0.03	2026-12-30
     - Builds for a perl with a static libperl too, as perl-build,
       perlbrew and plenv build it by default (libperl-rs 0.4.14).
       Makefile.PL no longer stops for such a perl.
