@@ -37,7 +37,7 @@
 #    gpg-encrypted). A PAUSE file name can never be reused, even after the
 #    file is deleted: a failed release needs a new version.
 # 5. Makefile.PL writes no Makefile for a perl it cannot build with (no
-#    shared libperl, for one). The perl is the one in PATH, or $PERL:
+#    cargo, for one). The perl is the one in PATH, or $PERL:
 #    `PERL=/usr/bin/perl ./publish.tcl`. STEPs 4 and 5 remove the old
 #    Makefile first, so that a refusal is not hidden by a stale one.
 

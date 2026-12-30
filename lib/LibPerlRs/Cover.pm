@@ -408,18 +408,12 @@ platforms are untested, as are programs that start threads.
 
 =item *
 
-The perl must have a shared libperl (C<perl -V:useshrplib> says
-C<true>). With a static libperl the build fails at the link step, so
-F<Makefile.PL> writes no Makefile for such a perl.
-
-=item *
-
 The top-level statements of a file loaded with C<require> are not
 reported. Devel::Cover 1.52 does not report them either.
 
 =item *
 
-Building needs a Rust toolchain (C<cargo> 1.88 or later) and libclang. See the README of the
+Building needs a Rust toolchain (C<cargo> 1.85 or later) and libclang. See the README of the
 distribution.
 
 =back
